@@ -44,8 +44,8 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   `npm test` (`npm test` runs `tsc` again via pretest), then the token-cost gate
   (`scripts/capture-tools-list.mjs` as the live ListTools input,
   `scripts/measure-token-cost.py` plus `scripts/check-token-budget.js`) under
-  Node 24. The two Claude workflows still only invoke
-  `anthropics/claude-code-action@v1` after `npm ci`; they are not the gate.
+  Node 24. The two Claude workflows only invoke
+  `anthropics/claude-code-action@main` after `npm ci`; they are not the gate.
 - `package.json` declares `"engines": { "node": ">=22" }`, matching README 22+. There is
   no `.nvmrc`. ci.yml, claude.yml, and claude-code-review.yml all pin Node 24.
 - Locally, `python3 scripts/measure-token-cost.py` needs tiktoken. If system Python
@@ -104,9 +104,9 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   (`server.ts:4077-4080`). That covers Drive's ~10MB export ceiling, but it is a
   status-code branch, not a size check, so a genuine permission-denied takes the same
   path. Do not add export paths that skip the fallback.
-- Two helpers still throw `NotImplementedError`, not slow paths to optimize:
+- Three helpers throw `NotImplementedError`, not slow paths to optimize:
   `detectAndFormatLists` (behind `fixListFormatting`, so that tool always fails), and
-  the dead `addCommentHelper`. The `addComment` tool itself works — it calls the Drive
+  the dead `addCommentHelper` and `findParagraphsMatchingStyle`. The `addComment` tool itself works — it calls the Drive
   API directly. `findElement` is implemented (`findElements` in `googleDocsApiHelpers.ts`).
 - Omitted `tabId` still reads and writes `document.body`, not the first document tab,
   even where some tool descriptions say "first tab". Do not implement a first-tab
