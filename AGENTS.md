@@ -88,7 +88,7 @@ TypeScript ESM on npm, no framework beyond FastMCP.
   indices shift between batches (`executeBatchUpdate` in `googleDocsApiHelpers.ts`). Build
   requests against the document state that batch will actually see, not the original.
   Inside a single Docs batch, order index-shifting edits from the end of the document
-  to the beginning (`markdown-transformer/markdownToDocs.ts:1048-1049`); the API
+  to the beginning (the `mergedListRanges` sort in `markdown-transformer/markdownToDocs.ts`); the API
   applies requests in array order.
 - Tools that edit an existing Doc write suggestions by default. `SUGGESTABLE_TOOLS` in
   `suggestions.ts` adds the `suggest` parameter, and `executeBatchUpdate` adds `writeMode`
@@ -121,10 +121,10 @@ TypeScript ESM on npm, no framework beyond FastMCP.
   (its `exportError.code === 403` branch). That covers Drive's ~10MB export ceiling, but it is a
   status-code branch, not a size check, so a genuine permission-denied takes the same
   path. Do not add export paths that skip the fallback.
-- Three helpers throw `NotImplementedError`, not slow paths to optimize:
-  `detectAndFormatLists` (behind `fixListFormatting`, so that tool always fails), and
-  the dead `addCommentHelper` and `findParagraphsMatchingStyle`. The `addComment` tool itself works — it calls the Drive
-  API directly. `findElement` is implemented (`findElements` in `googleDocsApiHelpers.ts`).
+- `addCommentHelper` is dead code that throws `NotImplementedError`. The `addComment` tool
+  works — it calls the Drive API directly.
+- `fixListFormatting` converts only clear cases on purpose: two or more marked lines in a
+  row, numbers counting up from 1. Do not loosen `findTypedLists` to catch single lines.
 - Omitted `tabId` still reads and writes `document.body`, not the first document tab,
   even where some tool descriptions say "first tab". Do not implement a first-tab
   fallback as if the description were the contract. `replaceAllText` without `tabId`

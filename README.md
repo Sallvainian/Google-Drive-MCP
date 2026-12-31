@@ -33,7 +33,8 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Tables:** Create tables with `insertTable`
 - **Page Breaks:** Insert page breaks with `insertPageBreak`
 - **Images:** Insert images from URLs with `insertImageFromUrl`, or upload local images with `insertLocalImage`
-- **Experimental Features:** Tools like `fixListFormatting` for automatic list detection
+- **Fix Typed Lists:** Turn lines typed as `- item` or `1. item` into real Google Docs lists with `fixListFormatting`
+- **Find Headings and Text:** Get the position of every heading, paragraph, table or matching text with `findElement`
 
 ### 🆕 Comment Management
 

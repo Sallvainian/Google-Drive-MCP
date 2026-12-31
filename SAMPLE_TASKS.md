@@ -23,7 +23,7 @@ Steps:
 Task: "Create a table of contents for my document based on its headings."
 
 Steps:
-1. Find all text with Heading styles (1-3) using findParagraphsMatchingStyle
+1. Find all headings using findElement with elementType "heading"
 2. Create a "Table of Contents" section at the beginning of the document
 3. Insert each heading with appropriate indentation based on its level
 4. Format the TOC entries with page numbers and dotted lines

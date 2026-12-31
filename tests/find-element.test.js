@@ -33,10 +33,10 @@ function lastGetParams(docs) {
 }
 
 describe('FIND_ELEMENT_FIELDS', () => {
-  it('is the upstream body mask with no tabs wrap', () => {
+  it('is a body mask with no tabs wrap that reads paragraph styles for headings', () => {
     assert.strictEqual(
       FIND_ELEMENT_FIELDS,
-      'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(content(paragraph(elements(startIndex,endIndex,textRun(content))))))),paragraph(elements(startIndex,endIndex,textRun(content)))))'
+      'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(content(paragraph(elements(startIndex,endIndex,textRun(content))))))),paragraph(paragraphStyle(namedStyleType),elements(startIndex,endIndex,textRun(content)))))'
     );
     assert.equal(FIND_ELEMENT_FIELDS.includes('tabs('), false);
     assert.equal(FIND_ELEMENT_FIELDS.includes('tabId'), false);
@@ -247,6 +247,24 @@ describe('findElements', () => {
       const hits = await findElements(docs, 'doc123', { elementType: 'paragraph' });
       assert.deepStrictEqual(hits, [
         { type: 'paragraph', startIndex: 1, endIndex: 17, text: 'intro paragraph' },
+      ]);
+    });
+
+    it('lists titles and headings with their style, skipping body text and empty headings', async () => {
+      const para = (startIndex, content, namedStyleType) => ({
+        startIndex,
+        endIndex: startIndex + content.length,
+        paragraph: { paragraphStyle: { namedStyleType }, elements: [{ startIndex, endIndex: startIndex + content.length, textRun: { content } }] },
+      });
+      const docs = mockDocsWith([
+        para(1, 'Plan\n', 'TITLE'),
+        para(6, 'body\n', 'NORMAL_TEXT'),
+        para(11, '\n', 'HEADING_1'),
+        para(12, 'Steps\n', 'HEADING_2'),
+      ]);
+      assert.deepStrictEqual(await findElements(docs, 'doc123', { elementType: 'heading' }), [
+        { type: 'heading', startIndex: 1, endIndex: 6, text: 'Plan', style: 'TITLE' },
+        { type: 'heading', startIndex: 12, endIndex: 18, text: 'Steps', style: 'HEADING_2' },
       ]);
     });
 

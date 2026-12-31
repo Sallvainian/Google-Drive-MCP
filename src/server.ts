@@ -2421,25 +2421,28 @@ throw new UserError(`Failed to upload/insert local image: ${error.message || 'Un
 }
 });
 
-// --- Intelligent Assistance Tools (Examples/Stubs) ---
+// --- Typed List Conversion ---
 
 server.addTool({
 name: 'fixListFormatting',
-description: 'EXPERIMENTAL: Attempts to detect paragraphs that look like lists (e.g., starting with -, *, 1.) and convert them to proper Google Docs bulleted or numbered lists. Best used on specific sections.',
+description: 'Turns lists typed by hand (lines starting with -, *, • or 1. 2. 3.) into real Google Docs lists, keeping the text and its formatting. Needs two or more such lines in a row.',
 parameters: DocumentIdParameter.extend({
-// Optional range to limit the scope, otherwise scans whole doc (potentially slow/risky)
-range: OptionalRangeParameters.optional().describe("Optional: Limit the fixing process to a specific range.")
+range: OptionalRangeParameters.optional().describe('Only fix lists in this range.'),
+tabId: z.string().optional().describe('Tab ID.'),
 }),
 execute: async (args, { log }) => {
 const docs = await getDocsClient();
-log.warn(`Executing EXPERIMENTAL fixListFormatting for doc ${args.documentId}. Range: ${JSON.stringify(args.range)}`);
+log.info(`fixListFormatting in doc ${args.documentId}${args.tabId ? ` (tab: ${args.tabId})` : ''}. Range: ${JSON.stringify(args.range)}`);
 try {
-await GDocsHelpers.detectAndFormatLists(docs, args.documentId, args.range?.startIndex, args.range?.endIndex);
-return `Attempted to fix list formatting. Please review the document for accuracy.`;
+const lists = await GDocsHelpers.detectAndFormatLists(docs, args.documentId, { ...args.range, tabId: args.tabId });
+if (lists.length === 0) {
+return 'No typed lists found, so nothing was changed. A list needs two or more lines in a row that start with -, * or •, or are numbered 1, 2, 3.';
+}
+const summary = lists.map((list) => `- ${list.kind}, ${list.items.length} items, starting "${list.items[0].text.slice(0, 60)}"`);
+return `Converted ${lists.length} typed list${lists.length === 1 ? '' : 's'}:\n${summary.join('\n')}`;
 } catch (error: any) {
 log.error(`Error fixing list formatting in doc ${args.documentId}: ${error.message || error}`);
 if (error instanceof UserError) throw error;
-if (error instanceof NotImplementedError) throw error; // Expected if helper not implemented
 throw new UserError(`Failed to fix list formatting: ${error.message || 'Unknown error'}`);
 }
 }
@@ -2774,10 +2777,10 @@ execute: async (args, { log }) => {
 
 server.addTool({
 name: 'findElement',
-description: 'Locates elements in a Google Document. With textQuery, returns the document index range (startIndex/endIndex) of every non-overlapping occurrence of the text — use each as a range for deleteRange or the text-styling tools, or its startIndex as an insertText location. With elementType "paragraph" or "table", lists those elements with their ranges and a text preview. Limitations: searches the first tab only (on multi-tab documents, tabs 2+ are not searched); paragraph listing covers top-level body paragraphs only, not paragraphs inside table cells (textQuery does search inside cells, but only one level deep — text in a table nested inside a table cell is not searched). At least one of textQuery or elementType is required.',
+description: 'Locates elements in a Google Document. With textQuery, returns the document index range (startIndex/endIndex) of every non-overlapping occurrence of the text — use each as a range for deleteRange or the text-styling tools, or its startIndex as an insertText location. With elementType "paragraph", "heading" or "table", lists those elements with their ranges and a text preview; headings include their style (TITLE, HEADING_1...). Limitations: searches the first tab only (on multi-tab documents, tabs 2+ are not searched); paragraph listing covers top-level body paragraphs only, not paragraphs inside table cells (textQuery does search inside cells, but only one level deep — text in a table nested inside a table cell is not searched). At least one of textQuery or elementType is required.',
 parameters: DocumentIdParameter.extend({
 textQuery: z.string().min(1).optional().describe('Exact text to locate. Returns one result per occurrence with its document index range.'),
-elementType: z.enum(['paragraph', 'table', 'list', 'image']).optional().describe('List structural elements of this type. Only "paragraph" and "table" are supported; "list" and "image" are rejected.'),
+elementType: z.enum(['paragraph', 'heading', 'table', 'list', 'image']).optional().describe('List structural elements of this type. "list" and "image" are rejected.'),
 }),
 execute: async (args, { log }) => {
 const docs = await getDocsClient();

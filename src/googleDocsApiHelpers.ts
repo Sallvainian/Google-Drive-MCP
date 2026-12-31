@@ -13,7 +13,9 @@ export const FIND_TEXT_RANGE_FIELDS = 'body(content(paragraph(elements(startInde
 export const GET_PARAGRAPH_RANGE_FIELDS = 'body(content(startIndex,endIndex,paragraph,table,sectionBreak,tableOfContents))';
 export const GET_TABLE_CELL_RANGE_FIELDS = 'body(content(startIndex,endIndex,table(tableRows(tableCells(startIndex,endIndex,content(paragraph(elements(startIndex,endIndex))))))))';
 // Body-only (no tabs wrap). findElements sets SUGGESTIONS_VIEW_MODE on this get.
-export const FIND_ELEMENT_FIELDS = 'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(content(paragraph(elements(startIndex,endIndex,textRun(content))))))),paragraph(elements(startIndex,endIndex,textRun(content)))))';
+export const FIND_ELEMENT_FIELDS = 'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(content(paragraph(elements(startIndex,endIndex,textRun(content))))))),paragraph(paragraphStyle(namedStyleType),elements(startIndex,endIndex,textRun(content)))))';
+const LIST_PARAGRAPH_FIELDS = 'startIndex,endIndex,paragraph(bullet(listId),suggestedBulletChanges,paragraphStyle(namedStyleType),elements(startIndex,textRun(content,suggestedDeletionIds)))';
+export const TYPED_LIST_BODY_FIELDS = `body(content(${LIST_PARAGRAPH_FIELDS},table(tableRows(tableCells(content(${LIST_PARAGRAPH_FIELDS}))))))`;
 
 // Edits must use positions that count pending suggestions, or they land in the wrong place.
 export const SUGGESTIONS_VIEW_MODE = 'SUGGESTIONS_INLINE' as const;
@@ -293,19 +295,20 @@ try {
 
 // --- Element Finder ---
 // textQuery: every non-overlapping occurrence's document index range (first tab / body only).
-// elementType paragraph|table: top-level structural listing with a short preview.
+// elementType paragraph|heading|table: top-level structural listing with a short preview.
 export interface FoundElement {
-    type: 'text' | 'paragraph' | 'table';
+    type: 'text' | 'paragraph' | 'heading' | 'table';
     startIndex: number;
     endIndex: number;
     instance?: number; // 1-based occurrence number, for text matches
     text?: string;     // matched text or a preview of the element
+    style?: string;    // TITLE, SUBTITLE or HEADING_1..6, for headings
 }
 
 export async function findElements(
     docs: Docs,
     documentId: string,
-    options: { textQuery?: string; elementType?: 'paragraph' | 'table' | 'list' | 'image' }
+    options: { textQuery?: string; elementType?: 'paragraph' | 'heading' | 'table' | 'list' | 'image' }
 ): Promise<FoundElement[]> {
     const { textQuery, elementType } = options;
     if (!textQuery && !elementType) {
@@ -330,8 +333,8 @@ export async function findElements(
 
     const results: FoundElement[] = [];
 
-    // --- Structural listing (paragraph / table) ---
-    if (elementType === 'paragraph' || elementType === 'table') {
+    // --- Structural listing (paragraph / heading / table) ---
+    if (elementType === 'paragraph' || elementType === 'heading' || elementType === 'table') {
         for (const element of content) {
             if (elementType === 'paragraph' && element.paragraph?.elements) {
                 const text = element.paragraph.elements
@@ -343,6 +346,18 @@ export async function findElements(
                     startIndex: element.startIndex,
                     endIndex: element.endIndex,
                     text: text.replace(/\n$/, '').slice(0, 120),
+                });
+            } else if (elementType === 'heading' && element.paragraph) {
+                const style = element.paragraph.paragraphStyle?.namedStyleType;
+                const text = getParagraphText(element.paragraph);
+                if (getHeadingLevel(style) === null || !text.trim()) continue;
+                if (element.startIndex == null || element.endIndex == null) continue;
+                results.push({
+                    type: 'heading',
+                    startIndex: element.startIndex,
+                    endIndex: element.endIndex,
+                    text: text.slice(0, 120),
+                    style: style!,
                 });
             } else if (elementType === 'table' && element.table) {
                 if (element.startIndex == null || element.endIndex == null) continue;
@@ -874,40 +889,187 @@ text: text,
 return executeBatchUpdate(docs, documentId, [request]);
 }
 
-// --- Complex / Stubbed Helpers ---
+// --- Typed List Conversion ---
 
-export async function findParagraphsMatchingStyle(
-docs: Docs,
-documentId: string,
-styleCriteria: any // Define a proper type for criteria (e.g., { fontFamily: 'Arial', bold: true })
-): Promise<{ startIndex: number; endIndex: number }[]> {
-// TODO: Implement logic
-// 1. Get document content with paragraph elements and their styles.
-// 2. Iterate through paragraphs.
-// 3. For each paragraph, check if its computed style matches the criteria.
-// 4. Return ranges of matching paragraphs.
-console.warn("findParagraphsMatchingStyle is not implemented.");
-throw new NotImplementedError("Finding paragraphs by style criteria is not yet implemented.");
-// return [];
+export interface TypedListItem {
+  startIndex: number;
+  endIndex: number;
+  prefixLength: number; // indentation, marker and the space after it
+  level: number;
+  text: string;
+}
+
+export interface TypedList {
+  kind: 'bulleted' | 'numbered';
+  items: TypedListItem[];
+}
+
+const TYPED_LIST_MARKER = /^([ \t\u00a0]*)(?:[-*•●▪◦○·]|(\d{1,3})[.)])[ \t\u00a0]+(?=\S)/;
+const MAX_LIST_LEVEL = 8;
+
+function parseTypedListItem(element: docs_v1.Schema$StructuralElement) {
+  const paragraph = element.paragraph;
+  if (!paragraph || element.startIndex == null || element.endIndex == null) return null;
+  if (paragraph.bullet || Object.keys(paragraph.suggestedBulletChanges ?? {}).length > 0) return null;
+  // A numbered heading such as "1. Introduction" is a title, not a list item.
+  if (getHeadingLevel(paragraph.paragraphStyle?.namedStyleType) !== null) return null;
+
+  const runs: docs_v1.Schema$ParagraphElement[] = [];
+  for (const run of paragraph.elements ?? []) {
+    if (run.textRun?.content == null) break;
+    runs.push(run);
+  }
+  const text = runs.map((run) => run.textRun!.content).join('');
+  const match = TYPED_LIST_MARKER.exec(text);
+  if (!match) return null;
+
+  const prefixLength = match[0].length;
+  const markerIsPendingDeletion = runs.some(
+    (run) => (run.startIndex ?? 0) < element.startIndex! + prefixLength && run.textRun!.suggestedDeletionIds?.length
+  );
+  if (markerIsPendingDeletion) return null;
+
+  return {
+    startIndex: element.startIndex,
+    endIndex: element.endIndex,
+    prefixLength,
+    indent: match[1].replace(/\t/g, '    ').length,
+    number: match[2] === undefined ? null : Number(match[2]),
+    text: text.slice(prefixLength).trim(),
+  };
+}
+
+/**
+ * Finds lists typed by hand. Only clear cases count: two or more paragraphs in a row
+ * with the same kind of marker, and numbers that start at 1 and go up by one.
+ * Nested items take the kind of the list they sit in.
+ */
+export function findTypedLists(
+  content: docs_v1.Schema$StructuralElement[],
+  startIndex = 0,
+  endIndex = Infinity
+): TypedList[] {
+  const lists: TypedList[] = [];
+  let current: TypedList | null = null;
+  // One entry per open nesting level.
+  let levels: { indent: number; number: number | null }[] = [];
+
+  const close = () => {
+    if (current && current.items.length > 1) lists.push(current);
+    current = null;
+    levels = [];
+  };
+
+  for (const element of content) {
+    if (element.table) {
+      close();
+      for (const row of element.table.tableRows ?? []) {
+        for (const cell of row.tableCells ?? []) {
+          lists.push(...findTypedLists(cell.content ?? [], startIndex, endIndex));
+        }
+      }
+      continue;
+    }
+
+    const inRange = (element.endIndex ?? 0) > startIndex && (element.startIndex ?? 0) < endIndex;
+    const parsed = inRange ? parseTypedListItem(element) : null;
+    if (!parsed) {
+      close();
+      continue;
+    }
+
+    const { indent, number, ...item } = parsed;
+    // Indents within one space count as equal, so " 9." and "10." stay together.
+    while (levels.length > 1 && indent <= levels[levels.length - 1].indent - 2) levels.pop();
+    const top = levels[levels.length - 1];
+    if (top && indent >= top.indent + 2 && levels.length <= MAX_LIST_LEVEL && (number === null || number === 1)) {
+      levels.push({ indent, number });
+    } else if (
+      top &&
+      Math.abs(indent - top.indent) < 2 &&
+      (number === null ? top.number === null : top.number !== null && number === top.number + 1)
+    ) {
+      top.number = number;
+    } else {
+      close();
+      if (number !== null && number !== 1) continue;
+      levels = [{ indent, number }];
+    }
+
+    current ??= { kind: number === null ? 'bulleted' : 'numbered', items: [] };
+    (current as TypedList).items.push({ ...item, level: levels.length - 1 });
+  }
+  close();
+  return lists;
+}
+
+/**
+ * Works from the end of the document to the start, so no request moves text that a
+ * later one targets. A suggested delete leaves the marker in place until accepted,
+ * so the bullet range is longer when suggesting than when editing directly.
+ */
+export function buildTypedListRequests(lists: TypedList[], suggesting: boolean, tabId?: string): docs_v1.Schema$Request[] {
+  const requests: docs_v1.Schema$Request[] = [];
+  const tab = tabId ? { tabId } : {};
+
+  for (const list of [...lists].sort((a, b) => b.items[0].startIndex - a.items[0].startIndex)) {
+    let shift = 0;
+    for (const item of [...list.items].reverse()) {
+      const { startIndex, prefixLength, level } = item;
+      requests.push({ deleteContentRange: { range: { startIndex, endIndex: startIndex + prefixLength, ...tab } } });
+      if (!suggesting) shift -= prefixLength;
+      if (level > 0) {
+        // createParagraphBullets reads nesting from leading tabs and removes them.
+        requests.push({ insertText: { location: { index: startIndex, ...tab }, text: '\t'.repeat(level) } });
+        shift += level;
+      }
+    }
+    requests.push({
+      createParagraphBullets: {
+        range: {
+          startIndex: list.items[0].startIndex,
+          endIndex: list.items[list.items.length - 1].endIndex - 1 + shift,
+          ...tab,
+        },
+        bulletPreset: list.kind === 'numbered' ? 'NUMBERED_DECIMAL_ALPHA_ROMAN' : 'BULLET_DISC_CIRCLE_SQUARE',
+      },
+    });
+  }
+  return requests;
 }
 
 export async function detectAndFormatLists(
-docs: Docs,
-documentId: string,
-startIndex?: number,
-endIndex?: number
-): Promise<docs_v1.Schema$BatchUpdateDocumentResponse> {
-// TODO: Implement complex logic
-// 1. Get document content (paragraphs, text runs) in the specified range (or whole doc).
-// 2. Iterate through paragraphs.
-// 3. Identify sequences of paragraphs starting with list-like markers (e.g., "-", "*", "1.", "a)").
-// 4. Determine nesting levels based on indentation or marker patterns.
-// 5. Generate CreateParagraphBulletsRequests for the identified sequences.
-// 6. Potentially delete the original marker text.
-// 7. Execute the batch update.
-console.warn("detectAndFormatLists is not implemented.");
-throw new NotImplementedError("Automatic list detection and formatting is not yet implemented.");
-// return {};
+  docs: Docs,
+  documentId: string,
+  options: { startIndex?: number; endIndex?: number; tabId?: string } = {}
+): Promise<TypedList[]> {
+  const { startIndex, endIndex, tabId } = options;
+  let data: docs_v1.Schema$Document;
+  try {
+    const res = await docs.documents.get({
+      documentId,
+      ...(tabId ? { includeTabsContent: true } : {}),
+      suggestionsViewMode: SUGGESTIONS_VIEW_MODE,
+      fields: `revisionId,${buildDocumentGetFields(TYPED_LIST_BODY_FIELDS, tabId)}`,
+    });
+    data = res.data;
+  } catch (error: any) {
+    if (error.code === 404) throw new UserError(`Document not found (ID: ${documentId}).`);
+    if (error.code === 403) throw new UserError(`Permission denied for document ${documentId}.`);
+    throw error;
+  }
+
+  const tab = tabId ? findTabById(data, tabId) : null;
+  if (tabId && !tab?.documentTab) throw new UserError(`Tab with ID "${tabId}" not found in document.`);
+  const content = (tab ? tab.documentTab?.body : data.body)?.content ?? [];
+
+  const lists = findTypedLists(content, startIndex, endIndex);
+  if (lists.length > 0) {
+    await executeBatchUpdate(docs, documentId, buildTypedListRequests(lists, isSuggesting(), tabId), {
+      requiredRevisionId: requireRevisionId(data.revisionId),
+    });
+  }
+  return lists;
 }
 
 export async function addCommentHelper(docs: Docs, documentId: string, text: string, startIndex: number, endIndex: number): Promise<void> {

@@ -47,6 +47,7 @@ export const SUGGESTABLE_TOOLS: ReadonlySet<string> = new Set([
   'insertImageFromUrl',
   'insertLocalImage',
   'formatMatchingText',
+  'fixListFormatting',
   'insertDateChip',
   'insertPerson',
   'insertRichLink',
