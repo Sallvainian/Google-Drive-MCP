@@ -27,10 +27,10 @@ export-docs.mjs
 
 # .claude/ config, hooks, and personalities stay tracked.
 # Skills are a vendor BMAD install. Gitignoring them keeps a BMAD upgrade
-# from dirtying the tree and blocking bmad-loop. Files stay on disk; Grok
-# worktrees get skills from seed_files in .bmad-loop/profiles/grok.toml
-# (.grok/skills), not from this tree. loop-monitoring is a symlink into
-# BMAD-Custom and is covered by the directory ignore below.
+# from dirtying the tree and blocking bmad-loop. Files stay on disk;
+# bmad-loop copies the skills it needs from this tree into each worktree.
+# loop-monitoring is a symlink into BMAD-Custom and is covered by the
+# directory ignore below.
 .claude/skills/
 .claude/audio/
 .claude/.agentvibes-backup/
@@ -59,11 +59,3 @@ docs/.archive/
 .bmad-loop/cache/
 .bmad-loop/policy.toml
 _bmad/render/
-
-# Grok CLI (bmad-loop review adapter) — local tooling, not tracked.
-# Tested on grok 1.0.30: Grok discovers repo-scoped skills regardless of
-# gitignore state, so this tree does not need tracking (README.md:1589
-# claims otherwise; the shipped binary does not behave that way).
-# Worktree checkouts get the tree via seed_files in
-# .bmad-loop/profiles/grok.toml, not via git.
-.grok/
