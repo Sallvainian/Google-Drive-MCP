@@ -25,15 +25,13 @@ export-docs.mjs
 # Local workspace / session files
 .mcp.json
 
-# .claude/ config, hooks, and personalities stay tracked.
+# .claude/ config stays tracked.
 # Skills are a vendor BMAD install. Gitignoring them keeps a BMAD upgrade
 # from dirtying the tree and blocking bmad-loop. Files stay on disk;
 # bmad-loop copies the skills it needs from this tree into each worktree.
 # loop-monitoring is a symlink into BMAD-Custom and is covered by the
 # directory ignore below.
 .claude/skills/
-.claude/audio/
-.claude/.agentvibes-backup/
 .claude/**/.DS_Store
 .claude/*.bak-*
 .agents/

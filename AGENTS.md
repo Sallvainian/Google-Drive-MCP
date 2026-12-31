@@ -11,8 +11,8 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
 ## Policy
 
 - Never commit `credentials.json` or `token.json` — OAuth secrets, gitignored at `.gitignore:6-7`.
-- `.claude/skills/` is gitignored (vendor BMAD install). `.claude/` config, hooks,
-  and personalities stay tracked. `.codex/`, `.cursor/` and `_bmad/` stay
+- `.claude/skills/` is gitignored (vendor BMAD install). `.claude/` config stays
+  tracked. `.codex/`, `.cursor/` and `_bmad/` stay
   ignored. `_bmad-output/` is gitignored in full; bmad-loop copies it into
   worktrees via `scm.worktree_seed`. Keep it local: specs index unfixed
   findings by file and line, and this repo is public.
