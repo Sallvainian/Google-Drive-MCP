@@ -39,20 +39,20 @@ function addToolNames(source) {
 }
 
 function groupForIndex(index) {
-  if (index < 41) return 'docs';
-  if (index < 44) return 'docs-chips';
-  if (index < 65) return 'drive';
-  if (index < 74) return 'sheets';
-  if (index < 104) return 'sheets-advanced';
-  if (index < 108) return 'docs';
-  if (index < 126) return 'slides';
+  if (index < 43) return 'docs';
+  if (index < 46) return 'docs-chips';
+  if (index < 70) return 'drive';
+  if (index < 83) return 'sheets';
+  if (index < 112) return 'sheets-advanced';
+  if (index < 116) return 'docs';
+  if (index < 134) return 'slides';
   return 'gmail';
 }
 
 function expectedNamesForGroups(groups) {
   const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
   const names = addToolNames(source);
-  assert.equal(names.length, 160);
+  assert.equal(names.length, 169);
   const enabled = new Set(groups);
   return names.filter((_name, index) => enabled.has(groupForIndex(index)));
 }
@@ -163,25 +163,25 @@ describe('parseEnabledToolGroups', () => {
 });
 
 describe('group membership vs ADD_TOOL_NAMES', () => {
-  it('default-on families map to 127 names and all maps to 160', () => {
+  it('default-on families map to 137 names and all maps to 169', () => {
     const unsetNames = expectedNamesForGroups([...DEFAULT_TOOL_GROUPS]);
     const allNames = expectedNamesForGroups([...TOOL_GROUPS]);
-    assert.equal(unsetNames.length, 127);
-    assert.equal(allNames.length, 160);
+    assert.equal(unsetNames.length, 137);
+    assert.equal(allNames.length, 169);
     assert.equal(unsetNames.includes('batchWrite'), false);
     assert.equal(unsetNames.includes('insertDateChip'), false);
     assert.equal(allNames.includes('batchWrite'), true);
     assert.equal(allNames.includes('insertDateChip'), true);
   });
 
-  it('docs is 45, sheets-advanced adds 30, docs-chips is the 3 chip names', () => {
+  it('docs is 47, sheets-advanced adds 29, docs-chips is the 3 chip names', () => {
     const docsNames = expectedNamesForGroups(['docs']);
     const withAdvanced = expectedNamesForGroups(['docs', 'sheets-advanced']);
     const chipsOnly = expectedNamesForGroups(['docs-chips']);
     const advancedOnly = expectedNamesForGroups(['sheets-advanced']);
-    assert.equal(docsNames.length, 45);
-    assert.equal(withAdvanced.length, 75);
-    assert.equal(advancedOnly.length, 30);
+    assert.equal(docsNames.length, 47);
+    assert.equal(withAdvanced.length, 76);
+    assert.equal(advancedOnly.length, 29);
     assert.ok(advancedOnly.includes('batchWrite'));
     assert.ok(advancedOnly.includes('createTable'));
     assert.equal(advancedOnly.includes('readSpreadsheet'), false);
@@ -230,7 +230,7 @@ describe('createStubAuthorizeEnv MCP_TOOL_GROUPS', () => {
 
 describe('live tools/list MCP_TOOL_GROUPS', () => {
   it(
-    'docs,drive,gmail lists 100 tools including createFormattedDocument and no Sheets/Slides',
+    'docs,drive,gmail lists 106 tools including createFormattedDocument and no Sheets/Slides',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -238,7 +238,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups(['docs', 'drive', 'gmail']);
-      assert.equal(expected.length, 100);
+      assert.equal(expected.length, 106);
       assert.deepStrictEqual(names, expected);
       assert.equal(names.includes('createFormattedDocument'), true);
       assert.equal(names.includes('addTab'), true);
@@ -253,7 +253,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
   );
 
   it(
-    'docs,sheets-advanced lists 75 tools including the 30 advanced names',
+    'docs,sheets-advanced lists 76 tools including the 29 advanced names',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -261,7 +261,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups(['docs', 'sheets-advanced']);
-      assert.equal(expected.length, 75);
+      assert.equal(expected.length, 76);
       assert.deepStrictEqual(names, expected);
       assert.equal(names.includes('batchWrite'), true);
       assert.equal(names.includes('createTable'), true);
@@ -287,7 +287,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
   );
 
   it(
-    'all lists 160 tools',
+    'all lists 169 tools',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -295,13 +295,13 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups([...TOOL_GROUPS]);
-      assert.equal(expected.length, 160);
+      assert.equal(expected.length, 169);
       assert.deepStrictEqual(names, expected);
     },
   );
 
   it(
-    'docs lists 45 tools including the four formatting tools and no Drive/Sheets/Slides/Gmail',
+    'docs lists 47 tools including the four formatting tools and no Drive/Sheets/Slides/Gmail',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -309,7 +309,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups(['docs']);
-      assert.equal(expected.length, 45);
+      assert.equal(expected.length, 47);
       assert.deepStrictEqual(names, expected);
       assert.equal(names[0], 'readGoogleDoc');
       assert.equal(names.includes('addTab'), true);

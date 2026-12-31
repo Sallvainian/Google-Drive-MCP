@@ -46,7 +46,7 @@ describe('FIND_ELEMENT_FIELDS', () => {
 
 describe('findElements', () => {
   describe('documents.get contract', () => {
-    it('requests FIND_ELEMENT_FIELDS and PREVIEW_WITHOUT_SUGGESTIONS', async () => {
+    it('requests FIND_ELEMENT_FIELDS and SUGGESTIONS_INLINE', async () => {
       const docs = mockDocsWith([
         { paragraph: { elements: [{ startIndex: 1, endIndex: 6, textRun: { content: 'abcd\n' } }] } },
       ]);
@@ -56,7 +56,7 @@ describe('findElements', () => {
         fields: FIND_ELEMENT_FIELDS,
         suggestionsViewMode: SUGGESTIONS_VIEW_MODE,
       });
-      assert.strictEqual(lastGetParams(docs).suggestionsViewMode, 'PREVIEW_WITHOUT_SUGGESTIONS');
+      assert.strictEqual(lastGetParams(docs).suggestionsViewMode, 'SUGGESTIONS_INLINE');
       assert.equal(lastGetParams(docs).fields.includes('tabs('), false);
       assert.equal(Object.prototype.hasOwnProperty.call(lastGetParams(docs), 'includeTabsContent'), false);
       assert.equal(Object.prototype.hasOwnProperty.call(lastGetParams(docs), 'tabId'), false);

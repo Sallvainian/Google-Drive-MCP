@@ -102,7 +102,8 @@ const silentLog = {
 function callTool(name, args) {
   const tool = tools.get(name);
   assert.ok(tool, `missing tool ${name}`);
-  return tool.execute(args, { log: silentLog });
+  // These suites cover direct edits; tests/suggestions.test.js covers suggested ones.
+  return tool.execute({ ...args, suggest: false }, { log: silentLog });
 }
 
 function getParams(callIndex = 0) {
@@ -218,7 +219,7 @@ describe('addTab', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.deepStrictEqual(batchRequests(0), [
@@ -338,7 +339,7 @@ describe('renameTab', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.deepStrictEqual(batchRequests(0), [
@@ -439,7 +440,7 @@ describe('replaceAllText tabId', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     const request = batchRequests(0)[0].replaceAllText;

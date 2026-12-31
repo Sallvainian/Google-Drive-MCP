@@ -132,7 +132,8 @@ const silentLog = {
 function callTool(name, args) {
   const tool = tools.get(name);
   assert.ok(tool, `missing tool ${name}`);
-  return tool.execute(args, { log: silentLog });
+  // These suites cover direct edits; tests/suggestions.test.js covers suggested ones.
+  return tool.execute({ ...args, suggest: false }, { log: silentLog });
 }
 
 function lastGetParams() {
@@ -217,7 +218,7 @@ describe('getDocumentTab', () => {
     assert.deepStrictEqual(get.mock.calls[0].arguments[0], {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
   });
@@ -323,7 +324,7 @@ describe('createDocument and tab-targeted documents.get', () => {
     );
   });
 
-  it('insertText with tabId uses the verify mask and PREVIEW_WITHOUT_SUGGESTIONS', async () => {
+  it('insertText with tabId uses the verify mask and SUGGESTIONS_INLINE', async () => {
     await callTool('insertText', {
       documentId: 'doc1',
       textToInsert: 'x',
@@ -333,13 +334,13 @@ describe('createDocument and tab-targeted documents.get', () => {
     assert.deepStrictEqual(lastGetParams(), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.equal(lastGetParams().fields.includes('tabs(tabProperties,documentTab)'), false);
   });
 
-  it('deleteRange with tabId uses the verify mask and PREVIEW_WITHOUT_SUGGESTIONS', async () => {
+  it('deleteRange with tabId uses the verify mask and SUGGESTIONS_INLINE', async () => {
     await callTool('deleteRange', {
       documentId: 'doc1',
       startIndex: 1,
@@ -349,7 +350,7 @@ describe('createDocument and tab-targeted documents.get', () => {
     assert.deepStrictEqual(lastGetParams(), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
   });
@@ -364,7 +365,7 @@ describe('createDocument and tab-targeted documents.get', () => {
     assert.deepStrictEqual(lastGetParams(), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_BODY_END_INDEX_FIELDS,
     });
     assert.equal(lastGetParams().fields === 'tabs', false);

@@ -132,12 +132,11 @@ const ADVANCED_NAMES = [
   'deleteTable',
   'updateTableRange',
   'appendTableRows',
-  'createSheetsComment',
   'createSheetsCellNote',
 ];
 
 describe('sheets-advanced catalog', () => {
-  it('registers the 30 advanced names and not default sheets/docs tools', () => {
+  it('registers the 29 advanced names and not default sheets/docs tools', () => {
     assert.deepStrictEqual([...tools.keys()], ADVANCED_NAMES);
     assert.equal(tools.has('readSpreadsheet'), false);
     assert.equal(tools.has('formatSpreadsheetCells'), false);
@@ -239,19 +238,5 @@ describe('sheets-advanced I/O', () => {
       })),
       'Cell note added successfully to range "Sheet1!A1".'
     );
-  });
-
-  it('createSheetsComment rejects cell+range before write', async () => {
-    assert.throws(
-      () => parseTool('createSheetsComment', {
-        spreadsheetId: 's1',
-        content: 'hi',
-        cell: 'A1',
-        range: 'A1:B2',
-        sheetName: 'Sheet1',
-      }),
-      /either cell or range/
-    );
-    assert.equal(commentsCreate.mock.calls.length, 0);
   });
 });

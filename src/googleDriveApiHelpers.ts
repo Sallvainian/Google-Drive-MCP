@@ -1,4 +1,6 @@
 // src/googleDriveApiHelpers.ts
+import { Readable } from 'node:stream';
+import { UserError } from 'fastmcp';
 import { drive_v3 } from 'googleapis';
 
 /**
@@ -59,4 +61,82 @@ export function formatFilePermissions(permissions: drive_v3.Schema$Permission[])
     }
   });
   return result;
+}
+
+// --- Plain-text files (.md and similar) ---
+const TEXT_FILE_FIELDS = 'id,name,mimeType,size,webViewLink,modifiedTime';
+
+/** Files uploaded without a type arrive as octet-stream, so a .md name counts too. */
+function isTextFile(file: drive_v3.Schema$File): boolean {
+  return (file.mimeType || '').startsWith('text/') || /\.(md|markdown)$/i.test(file.name || '');
+}
+
+async function getTextFile(drive: drive_v3.Drive, fileId: string): Promise<drive_v3.Schema$File> {
+  const { data: file } = await drive.files.get({
+    fileId,
+    fields: TEXT_FILE_FIELDS,
+    supportsAllDrives: true,
+  });
+  if (file.mimeType?.startsWith('application/vnd.google-apps.')) {
+    throw new UserError(`"${file.name}" is a Google file (${file.mimeType}), not a plain-text file. Use the Docs, Sheets or Slides tools.`);
+  }
+  if (!isTextFile(file)) {
+    throw new UserError(`"${file.name}" is not a plain-text file (${file.mimeType}).`);
+  }
+  return file;
+}
+
+async function getTextContent(drive: drive_v3.Drive, fileId: string): Promise<string> {
+  const response = await drive.files.get(
+    { fileId, alt: 'media', supportsAllDrives: true },
+    { responseType: 'arraybuffer' }
+  );
+  return Buffer.from(response.data as unknown as ArrayBuffer).toString('utf8');
+}
+
+export async function createMarkdownFile(
+  drive: drive_v3.Drive,
+  name: string,
+  content: string,
+  parentFolderId?: string
+): Promise<drive_v3.Schema$File> {
+  const trimmed = name.trim();
+  if (!trimmed) throw new UserError('The file name is empty.');
+  const response = await drive.files.create({
+    requestBody: {
+      name: /\.(md|markdown)$/i.test(trimmed) ? trimmed : `${trimmed}.md`,
+      mimeType: 'text/markdown',
+      ...(parentFolderId ? { parents: [parentFolderId] } : {}),
+    },
+    media: { mimeType: 'text/markdown', body: Readable.from([content]) },
+    fields: TEXT_FILE_FIELDS,
+    supportsAllDrives: true,
+  });
+  return response.data;
+}
+
+export async function readTextFile(
+  drive: drive_v3.Drive,
+  fileId: string
+): Promise<{ file: drive_v3.Schema$File; content: string }> {
+  const file = await getTextFile(drive, fileId);
+  return { file, content: await getTextContent(drive, fileId) };
+}
+
+export async function updateTextFile(
+  drive: drive_v3.Drive,
+  fileId: string,
+  content: string,
+  append: boolean
+): Promise<drive_v3.Schema$File> {
+  const file = await getTextFile(drive, fileId);
+  const next = append ? (await getTextContent(drive, fileId)) + content : content;
+  const response = await drive.files.update({
+    fileId,
+    // Keep the existing type so a .txt or .csv is not turned into markdown.
+    media: { mimeType: file.mimeType || 'text/markdown', body: Readable.from([next]) },
+    fields: TEXT_FILE_FIELDS,
+    supportsAllDrives: true,
+  });
+  return response.data;
 }

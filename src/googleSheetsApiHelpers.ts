@@ -1,5 +1,5 @@
 // src/googleSheetsApiHelpers.ts
-import { google, sheets_v4 } from 'googleapis';
+import { drive_v3, google, sheets_v4 } from 'googleapis';
 import { UserError } from 'fastmcp';
 
 type Sheets = sheets_v4.Sheets; // Alias for convenience
@@ -1003,3 +1003,162 @@ export async function appendToTableHelper(
   }
 }
 
+// --- Row insertion and deletion ---
+export async function insertRows(
+  sheets: Sheets,
+  spreadsheetId: string,
+  sheetId: number,
+  startRow: number,
+  count: number,
+  inheritFromBefore?: boolean
+): Promise<void> {
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          insertDimension: {
+            range: { sheetId, dimension: 'ROWS', startIndex: startRow - 1, endIndex: startRow - 1 + count },
+            inheritFromBefore: inheritFromBefore ?? startRow > 1,
+          },
+        },
+      ],
+    },
+  });
+}
+
+export async function deleteRows(
+  sheets: Sheets,
+  spreadsheetId: string,
+  sheetId: number,
+  startRow: number,
+  endRow: number
+): Promise<void> {
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          deleteDimension: {
+            range: { sheetId, dimension: 'ROWS', startIndex: startRow - 1, endIndex: endRow },
+          },
+        },
+      ],
+    },
+  });
+}
+
+// --- Spreadsheet comments ---
+export interface CommentLocation {
+  sheetId: number;
+  row: number;
+  col: number;
+}
+
+/**
+ * Finds which cell a comment is on, from a readable Drive anchor or from the cell
+ * link createSheetsComment writes. Comments made in the Sheets UI can carry an
+ * anchor that does not name a cell; those return null.
+ */
+export function extractCommentLocation(comment: { anchor?: string | null; content?: string | null }): CommentLocation | null {
+  if (comment.anchor) {
+    try {
+      const actions = JSON.parse(comment.anchor)?.a;
+      if (Array.isArray(actions)) {
+        for (const action of actions) {
+          const sid = action?.sht?.sid;
+          const rng = action?.sht?.rng;
+          if (sid !== undefined && rng) return { sheetId: Number(sid), row: rng.r || 0, col: rng.c || 0 };
+        }
+      }
+    } catch {
+      // Not JSON: fall through to the cell link.
+    }
+  }
+  const link = comment.content?.match(/#gid=(\d+)&range=([^&\s)]+)/);
+  if (!link) return null;
+  try {
+    const range = decodeURIComponent(link[2]);
+    const { row, col } = a1ToRowCol(range.slice(range.lastIndexOf('!') + 1).split(':')[0]);
+    return { sheetId: Number(link[1]), row, col };
+  } catch {
+    return null;
+  }
+}
+
+export async function listSheetsComments(
+  drive: drive_v3.Drive,
+  sheets: Sheets,
+  options: { spreadsheetId: string; sheetName?: string; range?: string; includeResolved?: boolean }
+): Promise<Record<string, unknown>> {
+  const comments: drive_v3.Schema$Comment[] = [];
+  let pageToken: string | undefined;
+  do {
+    const response = await drive.comments.list({
+      fileId: options.spreadsheetId,
+      fields:
+        'nextPageToken,comments(id,content,anchor,quotedFileContent,author(displayName),createdTime,resolved,replies(id))',
+      pageSize: 100,
+      pageToken,
+    });
+    comments.push(...(response.data.comments ?? []));
+    pageToken = response.data.nextPageToken || undefined;
+  } while (pageToken);
+
+  const metadata = await getSpreadsheetMetadata(sheets, options.spreadsheetId);
+  const titles = new Map<number, string>();
+  for (const sheet of metadata.sheets ?? []) {
+    if (sheet.properties?.sheetId != null) titles.set(sheet.properties.sheetId, sheet.properties.title ?? '');
+  }
+
+  let { sheetName, range } = options;
+  if (range?.includes('!')) {
+    const bang = range.lastIndexOf('!');
+    sheetName = range.slice(0, bang).replace(/^'|'$/g, '').replace(/''/g, "'");
+    range = range.slice(bang + 1);
+  }
+  if (sheetName && ![...titles.values()].includes(sheetName)) {
+    throw new UserError(`Sheet "${sheetName}" not found in spreadsheet.`);
+  }
+  const grid = range ? parseA1ToGridRange(range, 0) : null;
+  const filtering = !!sheetName || !!grid;
+
+  const matched: Record<string, unknown>[] = [];
+  const unknownLocation: Record<string, unknown>[] = [];
+  for (const comment of comments) {
+    if (comment.resolved && !options.includeResolved) continue;
+    const location = extractCommentLocation(comment);
+    const entry = {
+      id: comment.id,
+      author: comment.author?.displayName,
+      content: comment.content,
+      sheet: location ? titles.get(location.sheetId) : undefined,
+      cell: location ? rowColToA1(location.row, location.col) : undefined,
+      quotedText: comment.quotedFileContent?.value,
+      resolved: comment.resolved || undefined,
+      created: comment.createdTime,
+      replies: comment.replies?.length ?? 0,
+    };
+    if (!filtering) {
+      matched.push(entry);
+    } else if (!location) {
+      unknownLocation.push(entry);
+    } else if (
+      (!sheetName || titles.get(location.sheetId) === sheetName) &&
+      (!grid ||
+        (location.row >= (grid.startRowIndex ?? 0) &&
+          location.row < (grid.endRowIndex ?? Infinity) &&
+          location.col >= (grid.startColumnIndex ?? 0) &&
+          location.col < (grid.endColumnIndex ?? Infinity)))
+    ) {
+      matched.push(entry);
+    }
+  }
+  return {
+    comments: matched,
+    total: matched.length,
+    ...(unknownLocation.length
+      ? { unknownLocation, note: 'Google does not say which cell the unknownLocation comments are on, so they may or may not match the filter.' }
+      : {}),
+  };
+}

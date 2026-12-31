@@ -135,7 +135,8 @@ const silentLog = {
 function callTool(name, args) {
   const tool = tools.get(name);
   assert.ok(tool, `missing tool ${name}`);
-  return tool.execute(args, { log: silentLog });
+  // These suites cover direct edits; tests/suggestions.test.js covers suggested ones.
+  return tool.execute({ ...args, suggest: false }, { log: silentLog });
 }
 
 function parseTool(name, args) {
@@ -262,7 +263,7 @@ describe('insertTableWithData', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.strictEqual(batchRequests(0)[0].insertTable.location.tabId, 'tab1');
@@ -325,7 +326,7 @@ describe('insertSectionBreak and updateSectionStyle', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.strictEqual(batchRequests(0)[0].insertSectionBreak.location.tabId, 'tab1');
@@ -344,7 +345,7 @@ describe('insertSectionBreak and updateSectionStyle', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     assert.strictEqual(batchRequests(0)[0].updateSectionStyle.range.tabId, 'tab1');
@@ -477,7 +478,7 @@ describe('modifyText and batchApplyTextStyle tabId', () => {
     assert.deepStrictEqual(getParams(0), {
       documentId: 'doc1',
       includeTabsContent: true,
-      suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+      suggestionsViewMode: 'SUGGESTIONS_INLINE',
       fields: TAB_VERIFY_FIELDS,
     });
     const findGet = docsGet.mock.calls.find((call) =>

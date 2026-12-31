@@ -52,6 +52,8 @@ const ALL_ADD_TOOL_NAMES = [
   'replyToComment',
   'resolveComment',
   'deleteComment',
+  'listSuggestions',
+  'manageSuggestions',
   'findElement',
   'formatMatchingText',
   'insertDateChip',
@@ -73,6 +75,9 @@ const ALL_ADD_TOOL_NAMES = [
   'deleteFile',
   'uploadFile',
   'downloadFile',
+  'createMarkdownFile',
+  'readMarkdownFile',
+  'updateMarkdownFile',
   'shareFile',
   'makeFilePublic',
   'listFilePermissions',
@@ -87,6 +92,10 @@ const ALL_ADD_TOOL_NAMES = [
   'formatSpreadsheetCells',
   'createSpreadsheet',
   'listGoogleSheets',
+  'insertRows',
+  'deleteRows',
+  'listSheetsComments',
+  'createSheetsComment',
   'batchWrite',
   'deleteSheet',
   'duplicateSheet',
@@ -115,7 +124,6 @@ const ALL_ADD_TOOL_NAMES = [
   'deleteTable',
   'updateTableRange',
   'appendTableRows',
-  'createSheetsComment',
   'createSheetsCellNote',
   'createFormattedDocument',
   'insertFormattedContent',
@@ -143,6 +151,7 @@ const ALL_ADD_TOOL_NAMES = [
   'draft_email',
   'read_email',
   'search_emails',
+  'triage_inbox',
   'modify_email',
   'delete_email',
   'download_attachment',
@@ -207,7 +216,6 @@ const OPT_IN_TOOL_NAMES = new Set([
   'deleteTable',
   'updateTableRange',
   'appendTableRows',
-  'createSheetsComment',
   'createSheetsCellNote',
 ]);
 
@@ -234,12 +242,12 @@ function addToolNames(source) {
 }
 
 describe('tools/list registration order', () => {
-  it('lists 160 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
+  it('lists 169 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
     const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
     const names = addToolNames(source);
     assert.deepStrictEqual(names, ALL_ADD_TOOL_NAMES);
-    assert.strictEqual(names.length, 160);
-    assert.strictEqual(ADD_TOOL_NAMES.length, 127);
+    assert.strictEqual(names.length, 169);
+    assert.strictEqual(ADD_TOOL_NAMES.length, 137);
     assert.ok(names.includes('addTab'));
     assert.ok(names.includes('renameTab'));
     assert.ok(names.includes('replaceDocumentWithMarkdown'));

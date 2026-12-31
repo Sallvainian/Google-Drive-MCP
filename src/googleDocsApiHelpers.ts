@@ -3,6 +3,7 @@ import { google, docs_v1 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library';
 import { UserError } from 'fastmcp';
 import { TextStyleArgs, ParagraphStyleArgs, hexToRgbColor, NotImplementedError } from './types.js';
+import { applySuggestMode, isSuggesting, markSuggestedText, recordSuggestState } from './suggestions.js';
 
 type Docs = docs_v1.Docs; // Alias for convenience
 
@@ -14,7 +15,8 @@ export const GET_TABLE_CELL_RANGE_FIELDS = 'body(content(startIndex,endIndex,tab
 // Body-only (no tabs wrap). findElements sets SUGGESTIONS_VIEW_MODE on this get.
 export const FIND_ELEMENT_FIELDS = 'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(content(paragraph(elements(startIndex,endIndex,textRun(content))))))),paragraph(elements(startIndex,endIndex,textRun(content)))))';
 
-export const SUGGESTIONS_VIEW_MODE = 'PREVIEW_WITHOUT_SUGGESTIONS' as const;
+// Edits must use positions that count pending suggestions, or they land in the wrong place.
+export const SUGGESTIONS_VIEW_MODE = 'SUGGESTIONS_INLINE' as const;
 export const TAB_ID_PROPERTIES = 'tabProperties(tabId)';
 export const TAB_LIST_PROPERTIES = 'tabProperties(tabId,title,index,parentTabId)';
 
@@ -97,6 +99,12 @@ export async function executeBatchUpdate(docs: Docs, documentId: string, request
         }
       } catch (error: unknown) {
         const original = error instanceof Error ? error.message : String(error);
+        if (isSuggesting()) {
+          if (i > 0) {
+            throw new UserError(`${original} Partial write: earlier batches were already saved as suggestions.`);
+          }
+          throw error;
+        }
         if (deleteCommitted) {
           throw new UserError(`${original} Original content was already deleted and was not restored.`);
         }
@@ -121,10 +129,12 @@ async function executeSingleBatch(
   writeControl?: docs_v1.Schema$WriteControl
 ): Promise<docs_v1.Schema$BatchUpdateDocumentResponse> {
     try {
+        const control = applySuggestMode(writeControl);
         const response = await docs.documents.batchUpdate({
             documentId: documentId,
-            requestBody: writeControl ? { requests, writeControl } : { requests },
+            requestBody: control ? { requests, writeControl: control } : { requests },
         });
+        recordSuggestState(response.data);
         return response.data;
     } catch (error: any) {
         console.error(`Google API batchUpdate Error for doc ${documentId}:`, error.response?.data || error.message);
@@ -1392,7 +1402,16 @@ function convertTextRunToMarkdown(textRun: any): string {
         return text;
     }
 
-    text = core;
+    // Markdown reads a marker with a space on its inner side as literal text, so
+    // markers wrap the trimmed text and the edge spaces go back outside them.
+    const inner = core.trim();
+    if (!inner) {
+        return text;
+    }
+    const start = core.indexOf(inner);
+    const leading = core.slice(0, start);
+    const trailing = core.slice(start + inner.length);
+    text = inner;
 
     if (textRun.textStyle) {
         const style = textRun.textStyle;
@@ -1420,7 +1439,7 @@ function convertTextRunToMarkdown(textRun: any): string {
         }
     }
 
-    return text + trailingNewlines;
+    return leading + markSuggestedText(text, textRun) + trailing + trailingNewlines;
 }
 
 /**
@@ -1439,19 +1458,19 @@ function convertTableToMarkdown(table: any): string {
 
         let rowText = '|';
         row.tableCells.forEach((cell: any) => {
-            let cellText = '';
-            if (cell.content) {
-                cell.content.forEach((element: any) => {
-                    if (element.paragraph?.elements) {
-                        element.paragraph.elements.forEach((pe: any) => {
-                            if (pe.textRun?.content) {
-                                cellText += pe.textRun.content.replace(/\n/g, ' ').trim();
-                            }
-                        });
-                    }
-                });
-            }
-            cellText = cellText.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+            const paragraphs: string[] = [];
+            cell.content?.forEach((element: any) => {
+                const text = (element.paragraph?.elements ?? [])
+                    .map((pe: any) => {
+                        if (!pe.textRun?.content) return '';
+                        const content = pe.textRun.content.replace(/[\n\v]/g, ' ');
+                        return content.trim() ? markSuggestedText(content, pe.textRun) : content;
+                    })
+                    .join('')
+                    .trim();
+                if (text) paragraphs.push(text);
+            });
+            const cellText = paragraphs.join(' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
             rowText += ` ${cellText} |`;
         });
 

@@ -118,7 +118,8 @@ const silentLog = {
 function callTool(name, args) {
   const tool = tools.get(name);
   assert.ok(tool, `missing tool ${name}`);
-  return tool.execute(args, { log: silentLog });
+  // These suites cover direct edits; tests/suggestions.test.js covers suggested ones.
+  return tool.execute({ ...args, suggest: false }, { log: silentLog });
 }
 
 function getParams(callIndex = 0) {

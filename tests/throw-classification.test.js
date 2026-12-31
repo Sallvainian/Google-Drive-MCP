@@ -19,10 +19,10 @@ describe('internal-fault throw sites remain Error', () => {
     assert.equal(source.includes('UserError'), false);
   });
 
-  it('should keep the two initializeGoogleClient throw new Error strings in server.ts', () => {
+  it('reports sign-in failures as UserError and keeps one internal throw new Error in server.ts', () => {
     const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
-    assert.ok(source.includes('throw new Error("Google client initialization failed. Cannot start server tools.")'));
+    assert.ok(source.includes('throw new UserError(`Google sign-in failed: ${reason}`)'));
     assert.ok(source.includes('throw new Error("Google Docs, Drive, Sheets, Slides, and Gmail clients could not be initialized.")'));
-    assert.strictEqual(throwNewErrorCount(source), 2);
+    assert.strictEqual(throwNewErrorCount(source), 1);
   });
 });

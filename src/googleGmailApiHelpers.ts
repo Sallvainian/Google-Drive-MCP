@@ -98,6 +98,7 @@ function assertSafeHeaderFields(options: {
   bcc?: string[];
   subject: string;
   inReplyTo?: string;
+  references?: string;
 }): void {
   for (const value of options.to) {
     assertNoCrlf(value);
@@ -115,6 +116,9 @@ function assertSafeHeaderFields(options: {
   assertNoCrlf(options.subject);
   if (options.inReplyTo) {
     assertNoCrlf(options.inReplyTo);
+  }
+  if (options.references) {
+    assertNoCrlf(options.references);
   }
 }
 
@@ -200,11 +204,12 @@ export function createSimpleEmail(options: {
   htmlBody?: string;
   mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
   inReplyTo?: string;
+  references?: string;
   threadId?: string;
 }): string {
-  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', inReplyTo } = options;
+  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', inReplyTo, references } = options;
 
-  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo });
+  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo, references });
 
   const boundary = `boundary_${Date.now()}_${Math.random().toString(36).substring(7)}`;
   const headers: string[] = [];
@@ -222,7 +227,7 @@ export function createSimpleEmail(options: {
 
   if (inReplyTo) {
     headers.push(`In-Reply-To: ${inReplyTo}`);
-    headers.push(`References: ${inReplyTo}`);
+    headers.push(`References: ${references || inReplyTo}`);
   }
 
   // Handle different MIME types
@@ -251,6 +256,25 @@ export function createSimpleEmail(options: {
 }
 
 // --- Email Creation with Attachments ---
+export interface AttachmentContent {
+  filename: string;
+  mimeType: string;
+  content: Buffer;
+}
+
+function pushAttachmentPart(parts: string[], boundary: string, fileName: string, mimeType: string, content: Buffer): void {
+  const name = encodeEmailHeader(fileName);
+  parts.push('');
+  parts.push(`--${boundary}`);
+  parts.push(`Content-Type: ${mimeType.replace(/[\r\n]/g, '')}; name="${name}"`);
+  parts.push('Content-Transfer-Encoding: base64');
+  parts.push(`Content-Disposition: attachment; filename="${name}"`);
+  parts.push('');
+  // Split base64 into 76-character lines per RFC 2045
+  const lines = content.toString('base64').match(/.{1,76}/g) || [];
+  parts.push(lines.join('\r\n'));
+}
+
 export async function createEmailWithAttachments(options: {
   to: string[];
   cc?: string[];
@@ -260,16 +284,18 @@ export async function createEmailWithAttachments(options: {
   htmlBody?: string;
   mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
   attachments?: string[];
+  existingAttachments?: AttachmentContent[];
   inReplyTo?: string;
+  references?: string;
 }): Promise<string> {
-  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', attachments, inReplyTo } = options;
+  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', attachments = [], existingAttachments = [], inReplyTo, references } = options;
 
   // If no attachments, use simple email creation
-  if (!attachments || attachments.length === 0) {
+  if (attachments.length === 0 && existingAttachments.length === 0) {
     return createSimpleEmail(options);
   }
 
-  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo });
+  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo, references });
 
   const boundary = `boundary_${Date.now()}_${Math.random().toString(36).substring(7)}`;
   const altBoundary = `alt_${boundary}`;
@@ -289,7 +315,7 @@ export async function createEmailWithAttachments(options: {
 
   if (inReplyTo) {
     headers.push(`In-Reply-To: ${inReplyTo}`);
-    headers.push(`References: ${inReplyTo}`);
+    headers.push(`References: ${references || inReplyTo}`);
   }
 
   const parts: string[] = [''];
@@ -318,22 +344,14 @@ export async function createEmailWithAttachments(options: {
   }
 
   // Add attachments
+  for (const { filename, mimeType: type, content } of existingAttachments) {
+    pushAttachmentPart(parts, boundary, filename, type, content);
+  }
   for (const filePath of attachments) {
     try {
       const fileContent = await fs.readFile(filePath);
       const fileName = path.basename(filePath);
-      const mimeType = getMimeType(fileName);
-      const base64Content = fileContent.toString('base64');
-
-      parts.push('');
-      parts.push(`--${boundary}`);
-      parts.push(`Content-Type: ${mimeType}; name="${encodeEmailHeader(fileName)}"`);
-      parts.push('Content-Transfer-Encoding: base64');
-      parts.push(`Content-Disposition: attachment; filename="${encodeEmailHeader(fileName)}"`);
-      parts.push('');
-      // Split base64 into 76-character lines per RFC 2045
-      const lines = base64Content.match(/.{1,76}/g) || [];
-      parts.push(lines.join('\r\n'));
+      pushAttachmentPart(parts, boundary, fileName, getMimeType(fileName), fileContent);
     } catch (error: any) {
       if (error instanceof UserError) throw error;
       throw new UserError(`Failed to read attachment "${filePath}": ${error.message}`);
@@ -991,7 +1009,67 @@ export async function getDraft(gmail: Gmail, draftId: string): Promise<gmail_v1.
   }
 }
 
-export async function updateDraft(gmail: Gmail, draftId: string, rawEmail: string): Promise<gmail_v1.Schema$Draft> {
+/** What an updated draft must carry over, because drafts.update replaces the whole message. */
+export interface DraftCarryOver {
+  threadId?: string;
+  inReplyTo?: string;
+  references?: string;
+  attachments: AttachmentContent[];
+  /** Pictures placed inside the old body; the new body does not refer to them. */
+  droppedInlineImages: string[];
+}
+
+export async function readDraftForUpdate(gmail: Gmail, draftId: string, keepAttachments: boolean): Promise<DraftCarryOver> {
+  const draft = await getDraft(gmail, draftId);
+  const message = draft.message;
+  if (!message?.id) throw new UserError(`Could not read draft ${draftId}; it was not changed.`);
+  const headers = parseEmailHeaders(message.payload?.headers || []);
+  const result: DraftCarryOver = {
+    threadId: message.threadId || undefined,
+    inReplyTo: headers['in-reply-to'],
+    references: headers['references']?.replace(/\s+/g, ' ').trim(),
+    attachments: [],
+    droppedInlineImages: [],
+  };
+  if (!keepAttachments) return result;
+
+  const files: gmail_v1.Schema$MessagePart[] = [];
+  const visit = (part?: gmail_v1.Schema$MessagePart) => {
+    if (!part) return;
+    if (part.filename && (part.body?.attachmentId || part.body?.data)) {
+      const disposition = parseEmailHeaders(part.headers || [])['content-disposition'] || '';
+      if (/^\s*inline/i.test(disposition)) result.droppedInlineImages.push(part.filename);
+      else files.push(part);
+    }
+    part.parts?.forEach(visit);
+  };
+  visit(message.payload);
+
+  for (const part of files) {
+    let data = part.body?.data;
+    if (!data) {
+      try {
+        const res = await gmail.users.messages.attachments.get({
+          userId: 'me',
+          messageId: message.id,
+          id: part.body!.attachmentId!,
+        });
+        data = res.data.data;
+      } catch (error: any) {
+        throw new UserError(`Could not read the attachment "${part.filename}", so the draft was not changed: ${error.message}`);
+      }
+      if (!data) throw new UserError(`The attachment "${part.filename}" came back empty, so the draft was not changed.`);
+    }
+    result.attachments.push({
+      filename: part.filename!.replace(/[\r\n"]/g, '_'),
+      mimeType: part.mimeType || 'application/octet-stream',
+      content: Buffer.from(data, 'base64url'),
+    });
+  }
+  return result;
+}
+
+export async function updateDraft(gmail: Gmail, draftId: string, rawEmail: string, threadId?: string): Promise<gmail_v1.Schema$Draft> {
   try {
     const encodedEmail = base64UrlEncode(rawEmail);
     const response = await gmail.users.drafts.update({
@@ -1000,6 +1078,7 @@ export async function updateDraft(gmail: Gmail, draftId: string, rawEmail: strin
       requestBody: {
         message: {
           raw: encodedEmail,
+          ...(threadId ? { threadId } : {}),
         },
       },
     });
@@ -1041,4 +1120,71 @@ export async function sendDraft(gmail: Gmail, draftId: string): Promise<gmail_v1
     }
     throw new UserError(`Gmail API Error: ${error.message}`);
   }
+}
+
+// --- Inbox triage ---
+const MEETING_PATTERN = /\b(meeting|call|invite|invitation|calendar|schedule|reschedul\w*|zoom|google meet|teams)\b/i;
+const ACTION_PATTERN = /\b(please|could you|can you|let me know|need|review|approve|sign|deadline|by (mon|tue|wed|thu|fri|sat|sun|today|tomorrow|next week|eod))/i;
+const TRIAGE_CONCURRENCY = 10;
+
+export async function triageInbox(
+  gmail: Gmail,
+  options: { maxResults: number; query?: string; excerptLength: number }
+): Promise<{ summary: Record<string, number>; messages: Record<string, unknown>[] }> {
+  let refs: gmail_v1.Schema$Message[];
+  let unreadInInbox: number;
+  try {
+    const [list, inbox] = await Promise.all([
+      gmail.users.messages.list({
+        userId: 'me',
+        maxResults: options.maxResults,
+        q: ['in:inbox is:unread', options.query].filter(Boolean).join(' '),
+      }),
+      gmail.users.labels.get({ userId: 'me', id: 'INBOX' }),
+    ]);
+    refs = list.data.messages ?? [];
+    unreadInInbox = inbox.data.messagesUnread ?? 0;
+  } catch (error: any) {
+    throw new UserError(`Gmail API Error: ${error.message}`);
+  }
+
+  const messages: Record<string, unknown>[] = [];
+  let couldNotRead = 0;
+  for (let i = 0; i < refs.length; i += TRIAGE_CONCURRENCY) {
+    const batch = await Promise.allSettled(
+      refs.slice(i, i + TRIAGE_CONCURRENCY).map((ref) => getMessage(gmail, ref.id!))
+    );
+    for (const result of batch) {
+      if (result.status === 'rejected') {
+        couldNotRead++;
+        continue;
+      }
+      const headers = parseEmailHeaders(result.value.payload?.headers || []);
+      const formatted = formatMessage(result.value);
+      const text = formatted.body.replace(/\s+/g, ' ').trim();
+      const searchable = `${formatted.subject} ${text}`;
+      messages.push({
+        id: formatted.id,
+        threadId: formatted.threadId,
+        from: formatted.from,
+        subject: formatted.subject,
+        date: formatted.date,
+        excerpt: text.length > options.excerptLength ? `${text.slice(0, options.excerptLength)}…` : text,
+        attachments: formatted.attachments.length || undefined,
+        hints: [
+          headers['list-unsubscribe'] || headers['list-id'] ? 'newsletter' : '',
+          MEETING_PATTERN.test(searchable) ? 'meeting' : '',
+          searchable.includes('?') ? 'question' : '',
+          ACTION_PATTERN.test(searchable) ? 'action' : '',
+        ].filter(Boolean),
+      });
+    }
+  }
+  if (refs.length > 0 && messages.length === 0) {
+    throw new UserError('None of the unread emails could be read. Try again in a minute.');
+  }
+  return {
+    summary: { unreadInInbox, shown: messages.length, ...(couldNotRead ? { couldNotRead } : {}) },
+    messages,
+  };
 }

@@ -54,6 +54,7 @@ import * as LabelManager from './gmailLabelManager.js';
 import * as FilterManager from './gmailFilterManager.js';
 import * as McpTransport from './mcpTransport.js';
 import { parseEnabledToolGroups, type ToolGroup } from './toolGroups.js';
+import * as Suggestions from './suggestions.js';
 import { insertMarkdown, formatInsertResult } from './markdown-transformer/index.js';
 
 let authClient: OAuth2Client | null = null;
@@ -64,7 +65,34 @@ let googleSlides: slides_v1.Slides | null = null;
 let googleGmail: gmail_v1.Gmail | null = null;
 
 // --- Initialization ---
+// Startup and tool calls share one sign-in attempt, so two browser sign-ins never
+// compete for the OAuth callback port.
+let pendingInitialization: ReturnType<typeof createGoogleClients> | null = null;
+const SIGN_IN_WAIT_MS = 30_000;
+
+function startGoogleClientInitialization() {
+  pendingInitialization ??= createGoogleClients().finally(() => {
+    pendingInitialization = null;
+  });
+  return pendingInitialization;
+}
+
+/** Used by tools: waits for sign-in, but not for the five minutes a browser sign-in may take. */
 async function initializeGoogleClient() {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new UserError('Google sign-in is still waiting. Finish the sign-in in the browser window on this computer, then try again.'));
+    }, SIGN_IN_WAIT_MS);
+  });
+  try {
+    return await Promise.race([startGoogleClientInitialization(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function createGoogleClients() {
 if (googleDocs && googleDrive && googleSheets && googleSlides && googleGmail) return { authClient, googleDocs, googleDrive, googleSheets, googleSlides, googleGmail };
 if (!authClient) { // Check authClient instead of googleDocs to allow re-attempt
 try {
@@ -85,8 +113,9 @@ googleDrive = null;
 googleSheets = null;
 googleSlides = null;
 googleGmail = null;
-// Decide if server should exit or just fail tools
-throw new Error("Google client initialization failed. Cannot start server tools.");
+// The server keeps running; each tool call reports this and the next one retries.
+const reason = error instanceof Error ? error.message : String(error);
+throw new UserError(`Google sign-in failed: ${reason}`);
 }
 }
 // Ensure googleDocs, googleDrive, googleSheets, googleSlides, and googleGmail are set if authClient is valid
@@ -185,7 +214,7 @@ let currentToolGroup: ToolGroup = 'docs';
 const originalAddTool = server.addTool.bind(server);
 server.addTool = ((tool: Parameters<FastMCP['addTool']>[0]) => {
   if (enabledToolGroupSet.has(currentToolGroup)) {
-    originalAddTool(tool);
+    originalAddTool(Suggestions.SUGGESTABLE_TOOLS.has(tool.name) ? Suggestions.withSuggestMode(tool) : tool);
   }
 }) as typeof server.addTool;
 
@@ -245,7 +274,8 @@ parameters: DocumentIdParameter.extend({
 format: z.enum(['text', 'json', 'markdown']).optional().default('markdown')
 .describe("Output format: 'markdown' (default, preserves table structure), 'text' (plain text, no structure), 'json' (raw API structure, verbose)."),
 maxLength: z.number().optional().describe('Maximum character limit for text output. If not specified, returns full document content. Use this to limit very large documents.'),
-tabId: z.string().optional().describe('The ID of the specific tab to read. If not specified, reads the first tab (or legacy document.body for documents without tabs).')
+tabId: z.string().optional().describe('The ID of the specific tab to read. If not specified, reads the first tab (or legacy document.body for documents without tabs).'),
+showSuggestions: z.boolean().optional().default(false).describe("Show pending suggestions as {++added++} and {--removed--}. 'json' always includes them, so its indexes are safe for edits.")
 }),
 execute: async (args, { log }) => {
 const docs = await getDocsClient();
@@ -257,12 +287,12 @@ log.info(`Reading Google Doc: ${args.documentId}, Format: ${args.format}${args.t
 
         const fields = args.format === 'json' || args.format === 'markdown'
             ? '*' // Get everything for structure analysis
-            : 'body(content(paragraph(elements(textRun(content)))))'; // Just text content
+            : 'body(content(paragraph(elements(textRun(content,suggestedInsertionIds,suggestedDeletionIds)))))'; // Just text content
 
         const res = await docs.documents.get({
             documentId: args.documentId,
             includeTabsContent: needsTabsContent,
-            suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+            suggestionsViewMode: args.showSuggestions || args.format === 'json' ? 'SUGGESTIONS_INLINE' : 'PREVIEW_WITHOUT_SUGGESTIONS',
             fields: needsTabsContent ? GDocsHelpers.TAB_READ_CONTENT_FIELDS : fields,
         });
         log.info(`Fetched doc: ${args.documentId}${args.tabId ? ` (tab: ${args.tabId})` : ''}`);
@@ -322,7 +352,7 @@ log.info(`Reading Google Doc: ${args.documentId}, Format: ${args.format}${args.t
             if (element.paragraph?.elements) {
                 element.paragraph.elements.forEach((pe: any) => {
                     if (pe.textRun?.content) {
-                        textContent += pe.textRun.content;
+                        textContent += Suggestions.markSuggestedText(pe.textRun.content, pe.textRun);
                     }
                 });
             }
@@ -334,7 +364,7 @@ log.info(`Reading Google Doc: ${args.documentId}, Format: ${args.format}${args.t
                         cell.content?.forEach((cellElement: any) => {
                             cellElement.paragraph?.elements?.forEach((pe: any) => {
                                 if (pe.textRun?.content) {
-                                    textContent += pe.textRun.content;
+                                    textContent += Suggestions.markSuggestedText(pe.textRun.content, pe.textRun);
                                 }
                             });
                         });
@@ -583,7 +613,7 @@ log.info(`Appending to Google Doc: ${args.documentId}${args.tabId ? ` (tab: ${ar
         } else {
             const docInfo = await docs.documents.get({
                 documentId: args.documentId,
-                suggestionsViewMode: 'PREVIEW_WITHOUT_SUGGESTIONS',
+                suggestionsViewMode: GDocsHelpers.SUGGESTIONS_VIEW_MODE,
                 fields: 'body(content(endIndex)),documentStyle(pageSize)'
             });
             bodyContent = docInfo.data.body?.content;
@@ -685,7 +715,10 @@ try {
         await GDocsHelpers.executeBatchUpdate(docs, args.documentId, [
             { deleteContentRange: { range: deleteRange } },
         ]);
+    }
 
+    // A suggested delete leaves the old text in place, so there is no leftover paragraph to clean.
+    if (endIndex > startIndex && !Suggestions.isSuggesting()) {
         const docAfterDelete = await docs.documents.get({
             documentId: args.documentId,
             suggestionsViewMode: GDocsHelpers.SUGGESTIONS_VIEW_MODE,
@@ -2428,7 +2461,7 @@ server.addTool({
       const doc = await docsClient.documents.get({ documentId: args.documentId });
 
       // Use Drive API v3 with proper fields to get quoted content
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
       const response = await drive.comments.list({
         fileId: args.documentId,
         fields: 'comments(id,content,quotedFileContent,author,createdTime,resolved)',
@@ -2474,7 +2507,7 @@ server.addTool({
 
 server.addTool({
   name: 'getComment',
-  description: 'Gets a specific comment with its full thread of replies.',
+  description: 'Gets a comment and its replies from a Doc or spreadsheet (pass either ID as documentId).',
   parameters: DocumentIdParameter.extend({
     commentId: z.string().describe('The ID of the comment to retrieve')
   }),
@@ -2482,7 +2515,7 @@ server.addTool({
     log.info(`Getting comment ${args.commentId} from document ${args.documentId}`);
 
     try {
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
       const response = await drive.comments.get({
         fileId: args.documentId,
         commentId: args.commentId,
@@ -2561,7 +2594,7 @@ server.addTool({
       }
 
       // Use Drive API v3 for comments
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
 
       const response = await drive.comments.create({
         fileId: args.documentId,
@@ -2596,7 +2629,7 @@ server.addTool({
 
 server.addTool({
   name: 'replyToComment',
-  description: 'Adds a reply to an existing comment.',
+  description: 'Replies to a comment in a Doc or spreadsheet (pass either ID as documentId).',
   parameters: DocumentIdParameter.extend({
     commentId: z.string().describe('The ID of the comment to reply to'),
     replyText: z.string().min(1).describe('The content of the reply')
@@ -2605,7 +2638,7 @@ server.addTool({
     log.info(`Adding reply to comment ${args.commentId} in doc ${args.documentId}`);
 
     try {
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
 
       const response = await drive.replies.create({
         fileId: args.documentId,
@@ -2627,7 +2660,7 @@ server.addTool({
 
 server.addTool({
   name: 'resolveComment',
-  description: 'Marks a comment as resolved. NOTE: Due to Google API limitations, the Drive API does not support resolving comments on Google Docs files. This operation will attempt to update the comment but the resolved status may not persist in the UI. Comments can be resolved manually in the Google Docs interface.',
+  description: 'Marks a comment as resolved in a Doc or spreadsheet (pass either ID as documentId).',
   parameters: DocumentIdParameter.extend({
     commentId: z.string().describe('The ID of the comment to resolve')
   }),
@@ -2635,41 +2668,30 @@ server.addTool({
     log.info(`Resolving comment ${args.commentId} in doc ${args.documentId}`);
 
     try {
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
 
-      // First, get the current comment content (required by the API)
-      const currentComment = await drive.comments.get({
+      // Comment.resolved is read-only; a reply with action 'resolve' is what resolves the thread.
+      await drive.replies.create({
         fileId: args.documentId,
         commentId: args.commentId,
-        fields: 'content'
+        fields: 'id,action',
+        requestBody: { action: 'resolve' },
       });
 
-      // Update with both content and resolved status
-      await drive.comments.update({
-        fileId: args.documentId,
-        commentId: args.commentId,
-        fields: 'id,resolved',
-        requestBody: {
-          content: currentComment.data.content,
-          resolved: true
-        }
-      });
-
-      // Verify the resolved status was set
       const verifyComment = await drive.comments.get({
         fileId: args.documentId,
         commentId: args.commentId,
-        fields: 'resolved'
+        fields: 'resolved',
       });
 
-      if (verifyComment.data.resolved) {
-        return `Comment ${args.commentId} has been marked as resolved.`;
-      } else {
-        return `Attempted to resolve comment ${args.commentId}, but the resolved status may not persist in the Google Docs UI due to API limitations. The comment can be resolved manually in the Google Docs interface.`;
+      if (!verifyComment.data.resolved) {
+        throw new UserError(`Google accepted the request but comment ${args.commentId} is still open.`);
       }
+      return `Comment ${args.commentId} has been marked as resolved.`;
 
     } catch (error: any) {
       log.error(`Error resolving comment: ${error.message || error}`);
+      if (error instanceof UserError) throw error;
       const errorDetails = error.response?.data?.error?.message || error.message || 'Unknown error';
       const errorCode = error.response?.data?.error?.code;
       throw new UserError(`Failed to resolve comment: ${errorDetails}${errorCode ? ` (Code: ${errorCode})` : ''}`);
@@ -2679,7 +2701,7 @@ server.addTool({
 
 server.addTool({
   name: 'deleteComment',
-  description: 'Deletes a comment from the document.',
+  description: 'Deletes a comment from a Doc or spreadsheet (pass either ID as documentId).',
   parameters: DocumentIdParameter.extend({
     commentId: z.string().describe('The ID of the comment to delete')
   }),
@@ -2687,7 +2709,7 @@ server.addTool({
     log.info(`Deleting comment ${args.commentId} from doc ${args.documentId}`);
 
     try {
-      const drive = google.drive({ version: 'v3', auth: authClient! });
+      const drive = await getDriveClient();
 
       await drive.comments.delete({
         fileId: args.documentId,
@@ -2701,6 +2723,53 @@ server.addTool({
       throw new UserError(`Failed to delete comment: ${error.message || 'Unknown error'}`);
     }
   }
+});
+
+server.addTool({
+name: 'listSuggestions',
+description: 'Lists pending suggested edits in a Doc, with the IDs manageSuggestions needs.',
+parameters: DocumentIdParameter,
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`Listing suggestions in doc ${args.documentId}`);
+  try {
+    const suggestions = await Suggestions.fetchPendingSuggestions(docs, args.documentId);
+    return JSON.stringify({ suggestions, total: suggestions.length }, null, 2);
+  } catch (error: any) {
+    log.error(`Error listing suggestions: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError(`Document not found (ID: ${args.documentId}).`);
+    if (error.code === 403) throw new UserError(`Permission denied for document (ID: ${args.documentId}).`);
+    throw new UserError(`Failed to list suggestions: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'manageSuggestions',
+description: 'Accepts, rejects or deletes suggested edits in a Doc. Use only for suggestions the user has decided on.',
+parameters: DocumentIdParameter.extend({
+  action: z.enum(['accept', 'reject', 'delete']).describe("'delete' works only on your own suggestions."),
+  suggestionIds: z.array(z.string().min(1)).min(1).describe('IDs from listSuggestions.'),
+}),
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`${args.action} ${args.suggestionIds.length} suggestion(s) in doc ${args.documentId}`);
+  try {
+    const requests = Suggestions.buildSuggestionRequests(args.action, args.suggestionIds);
+    await GDocsHelpers.executeBatchUpdate(docs, args.documentId, requests);
+    const open = new Set((await Suggestions.fetchPendingSuggestions(docs, args.documentId)).map((s) => s.id));
+    const stillOpen = args.suggestionIds.filter((id) => open.has(id));
+    if (stillOpen.length > 0) {
+      throw new UserError(`Google accepted the request, but these suggestions are still open: ${stillOpen.join(', ')}`);
+    }
+    return `Done: ${args.action} applied to ${args.suggestionIds.length} suggestion(s).`;
+  } catch (error: any) {
+    log.error(`Error managing suggestions: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to ${args.action} suggestions: ${error.message || 'Unknown error'}`);
+  }
+}
 });
 
 server.addTool({
@@ -3870,6 +3939,7 @@ const mimeTypeMap: { [key: string]: string } = {
   '.ppt': 'application/vnd.ms-powerpoint',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.txt': 'text/plain',
+  '.md': 'text/markdown',
   '.csv': 'text/csv',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -4121,6 +4191,76 @@ try {
   if (error.code === 'EACCES') throw new UserError(`Permission denied writing to: ${args.savePath}. Check directory permissions.`);
   throw new UserError(`Failed to download file: ${error.message || 'Unknown error'}`);
 }
+}
+});
+
+// --- Plain-text File Tools ---
+
+server.addTool({
+name: 'createMarkdownFile',
+description: 'Creates a plain .md file in Drive, kept as raw markdown (not a Google Doc).',
+parameters: z.object({
+  name: z.string().min(1).describe('File name; .md is added if missing.'),
+  content: z.string().describe('Markdown source.'),
+  parentFolderId: z.string().optional().describe('Defaults to the Drive root.'),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Creating markdown file "${args.name}"`);
+  try {
+    return JSON.stringify(await DriveHelpers.createMarkdownFile(drive, args.name, args.content, args.parentFolderId), null, 2);
+  } catch (error: any) {
+    log.error(`Error creating markdown file: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('Parent folder not found. Check the folder ID.');
+    throw new UserError(`Failed to create markdown file: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'readMarkdownFile',
+description: 'Reads a .md or other plain-text file in Drive. For Google Docs use readGoogleDoc.',
+parameters: z.object({
+  fileId: z.string(),
+  maxLength: z.number().int().min(1).optional().default(100000),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Reading text file ${args.fileId}`);
+  try {
+    const { file, content } = await DriveHelpers.readTextFile(drive, args.fileId);
+    const limit = args.maxLength ?? 100000;
+    const note = content.length > limit ? `\n\n[Truncated: ${limit} of ${content.length} characters shown.]` : '';
+    return `${file.name} (${content.length} characters):\n---\n${content.slice(0, limit)}${note}`;
+  } catch (error: any) {
+    log.error(`Error reading text file: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File not found. Check the file ID.');
+    throw new UserError(`Failed to read file: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'updateMarkdownFile',
+description: 'Replaces or appends to a .md or other plain-text file in Drive. Changes apply immediately.',
+parameters: z.object({
+  fileId: z.string(),
+  content: z.string().describe('The full new content, or the text to add when append is true.'),
+  append: z.boolean().optional().default(false),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Updating text file ${args.fileId}${args.append ? ' (append)' : ''}`);
+  try {
+    return JSON.stringify(await DriveHelpers.updateTextFile(drive, args.fileId, args.content, !!args.append), null, 2);
+  } catch (error: any) {
+    log.error(`Error updating text file: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File not found. Check the file ID.');
+    throw new UserError(`Failed to update file: ${error.message || 'Unknown error'}`);
+  }
 }
 });
 
@@ -4753,6 +4893,165 @@ execute: async (args, { log }) => {
       throw new UserError("Permission denied. Make sure you have granted Google Drive access to the application.");
     }
     throw new UserError(`Failed to list spreadsheets: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'insertRows',
+description: 'Inserts empty rows into a sheet, moving existing rows down.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  sheetName: z.string().optional().describe('Defaults to the first sheet.'),
+  startRow: z.number().int().min(1).describe('1-based row where the first new row goes.'),
+  count: z.number().int().min(1).optional().default(1),
+  inheritFromBefore: z.boolean().optional().describe('Copy formatting from the row above (default, except at row 1) or below.'),
+}).refine((data) => !(data.startRow === 1 && data.inheritFromBefore === true), {
+  message: 'inheritFromBefore cannot be true when startRow is 1 (there is no row above).',
+  path: ['inheritFromBefore'],
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  const count = args.count ?? 1;
+  log.info(`Inserting ${count} row(s) at row ${args.startRow} in ${args.spreadsheetId}`);
+  try {
+    const sheetId = await SheetsHelpers.resolveSheetId(sheets, args.spreadsheetId, args.sheetName);
+    await SheetsHelpers.insertRows(sheets, args.spreadsheetId, sheetId, args.startRow, count, args.inheritFromBefore);
+    return `Inserted ${count} row(s) at row ${args.startRow}. Rows from ${args.startRow} down moved down by ${count}.`;
+  } catch (error: any) {
+    log.error(`Error inserting rows: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to insert rows: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'deleteRows',
+description: 'Deletes whole rows from a sheet, moving the rows below up. Read the rows first if unsure.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  sheetName: z.string().optional().describe('Defaults to the first sheet.'),
+  startRow: z.number().int().min(1).describe('First row to delete (1-based).'),
+  endRow: z.number().int().min(1).describe('Last row to delete (inclusive).'),
+}).refine((data) => data.endRow >= data.startRow, {
+  message: 'endRow must be greater than or equal to startRow.',
+  path: ['endRow'],
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  log.info(`Deleting rows ${args.startRow}-${args.endRow} in ${args.spreadsheetId}`);
+  try {
+    const sheetId = await SheetsHelpers.resolveSheetId(sheets, args.spreadsheetId, args.sheetName);
+    await SheetsHelpers.deleteRows(sheets, args.spreadsheetId, sheetId, args.startRow, args.endRow);
+    const count = args.endRow - args.startRow + 1;
+    return `Deleted ${count} row(s) (${args.startRow}-${args.endRow}). Rows below moved up by ${count}.`;
+  } catch (error: any) {
+    log.error(`Error deleting rows: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to delete rows: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'listSheetsComments',
+description: 'Lists comments in a spreadsheet. Use getComment, replyToComment, resolveComment or deleteComment with the returned IDs.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  sheetName: z.string().optional(),
+  range: z.string().optional().describe('Cell, range, row or column: "B3", "A1:D10", "5:5", "B:B".'),
+  includeResolved: z.boolean().optional().default(false),
+}),
+execute: async (args, { log }) => {
+  log.info(`Listing comments in spreadsheet ${args.spreadsheetId}`);
+  try {
+    const drive = await getDriveClient();
+    const sheets = await getSheetsClient();
+    return JSON.stringify(await SheetsHelpers.listSheetsComments(drive, sheets, args), null, 2);
+  } catch (error: any) {
+    log.error(`Error listing spreadsheet comments: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to list spreadsheet comments: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'createSheetsComment',
+description: 'Creates a Drive comment on a spreadsheet, optionally with a click-through cell link.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  content: z.string().min(1).describe('Comment text.'),
+  sheetName: z.string().optional().describe('Sheet name when cell/range has no prefix.'),
+  cell: z.string().optional().describe('Target cell in A1 notation.'),
+  range: z.string().optional().describe('Target range in A1 notation.'),
+  includeCellLink: z.boolean().optional().default(true).describe('Append a click-through Sheets URL when a cell/range is given.'),
+})
+  .refine((data) => !(data.cell && data.range), { message: 'Provide either cell or range, not both.', path: ['range'] })
+  .refine((data) => {
+    if (!data.cell && !data.range) return true;
+    if (data.sheetName) return true;
+    return (data.cell ?? data.range ?? '').includes('!');
+  }, { message: 'sheetName is required when cell or range does not include a sheet prefix.', path: ['sheetName'] }),
+execute: async (args, { log }) => {
+  log.info(`Creating spreadsheet comment in ${args.spreadsheetId}`);
+  try {
+    const drive = await getDriveClient();
+    const sheets = await getSheetsClient();
+    let quotedText: string | undefined;
+    let locationLabel: string | undefined;
+    let cellUrl: string | undefined;
+    if (args.cell || args.range) {
+      const value = args.cell ?? args.range ?? '';
+      const bangIndex = value.lastIndexOf('!');
+      const rawSheetName = bangIndex >= 0 ? value.slice(0, bangIndex).replace(/^'|'$/g, '') : args.sheetName;
+      const a1Range = bangIndex >= 0 ? value.slice(bangIndex + 1) : value;
+      if (!rawSheetName) {
+        throw new UserError('Could not determine the target sheet name for the spreadsheet comment.');
+      }
+      const startCell = a1Range.split(':')[0];
+      if (!startCell.trim().match(/^([A-Za-z]+)(\d+)$/)) {
+        throw new UserError(`Invalid A1 cell reference: ${startCell}`);
+      }
+      const sheetId = await SheetsHelpers.resolveSheetId(sheets, args.spreadsheetId, rawSheetName);
+      const quotedSheet = "'" + rawSheetName.replace(/'/g, "''") + "'";
+      const valuesRes = await sheets.spreadsheets.values.get({
+        spreadsheetId: args.spreadsheetId,
+        range: `${quotedSheet}!${a1Range}`,
+        valueRenderOption: 'FORMATTED_VALUE',
+      });
+      const values = valuesRes.data.values || [];
+      const lines = values.map((row) => row.map((cell) => String(cell)).join('\t').trimEnd()).filter((line) => line.length > 0);
+      quotedText = lines.length > 0 ? lines.join('\n') : undefined;
+      locationLabel = `${rawSheetName}!${a1Range}`;
+      cellUrl = `https://docs.google.com/spreadsheets/d/${args.spreadsheetId}/edit#gid=${sheetId}&range=${encodeURIComponent(a1Range)}`;
+    }
+    const content = args.includeCellLink && cellUrl ? `${args.content}\n\n→ ${locationLabel}: ${cellUrl}` : args.content;
+    const response = await drive.comments.create({
+      fileId: args.spreadsheetId,
+      fields: 'id,quotedFileContent,createdTime',
+      requestBody: {
+        content,
+        ...(quotedText ? { quotedFileContent: { value: quotedText, mimeType: 'text/plain' } } : {}),
+      },
+    });
+    const linkNote =
+      args.includeCellLink && cellUrl
+        ? ` A click-through link to ${locationLabel} was added to the comment body so users can jump to the target cell.`
+        : locationLabel
+          ? ` Target location: ${locationLabel}.`
+          : '';
+    return (
+      `Comment added successfully. Comment ID: ${response.data.id}.` +
+      linkNote +
+      ' Note: the Drive API cannot natively anchor spreadsheet comments to a cell in the Sheets UI; use the click-through link to navigate to the location.'
+    );
+  } catch (error: any) {
+    log.error(`Error creating sheets comment: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    const errorDetails = error.response?.data?.error?.message || error.message || 'Unknown error';
+    throw new UserError(`Failed to create spreadsheet comment: ${errorDetails}`);
   }
 }
 });
@@ -6002,85 +6301,6 @@ execute: async (args, { log }) => {
     log.error(`Error appending table rows: ${error.message || error}`);
     if (error instanceof UserError) throw error;
     throw new UserError(`Failed to append table rows: ${error.message || 'Unknown error'}`);
-  }
-}
-});
-
-server.addTool({
-name: 'createSheetsComment',
-description: 'Creates a Drive comment on a spreadsheet, optionally with a click-through cell link.',
-parameters: z.object({
-  spreadsheetId: z.string().describe('The spreadsheet ID.'),
-  content: z.string().min(1).describe('Comment text.'),
-  sheetName: z.string().optional().describe('Sheet name when cell/range has no prefix.'),
-  cell: z.string().optional().describe('Target cell in A1 notation.'),
-  range: z.string().optional().describe('Target range in A1 notation.'),
-  includeCellLink: z.boolean().optional().default(true).describe('Append a click-through Sheets URL when a cell/range is given.'),
-})
-  .refine((data) => !(data.cell && data.range), { message: 'Provide either cell or range, not both.', path: ['range'] })
-  .refine((data) => {
-    if (!data.cell && !data.range) return true;
-    if (data.sheetName) return true;
-    return (data.cell ?? data.range ?? '').includes('!');
-  }, { message: 'sheetName is required when cell or range does not include a sheet prefix.', path: ['sheetName'] }),
-execute: async (args, { log }) => {
-  log.info(`Creating spreadsheet comment in ${args.spreadsheetId}`);
-  try {
-    const drive = await getDriveClient();
-    const sheets = await getSheetsClient();
-    let quotedText: string | undefined;
-    let locationLabel: string | undefined;
-    let cellUrl: string | undefined;
-    if (args.cell || args.range) {
-      const value = args.cell ?? args.range ?? '';
-      const bangIndex = value.lastIndexOf('!');
-      const rawSheetName = bangIndex >= 0 ? value.slice(0, bangIndex).replace(/^'|'$/g, '') : args.sheetName;
-      const a1Range = bangIndex >= 0 ? value.slice(bangIndex + 1) : value;
-      if (!rawSheetName) {
-        throw new UserError('Could not determine the target sheet name for the spreadsheet comment.');
-      }
-      const startCell = a1Range.split(':')[0];
-      if (!startCell.trim().match(/^([A-Za-z]+)(\d+)$/)) {
-        throw new UserError(`Invalid A1 cell reference: ${startCell}`);
-      }
-      const sheetId = await SheetsHelpers.resolveSheetId(sheets, args.spreadsheetId, rawSheetName);
-      const quotedSheet = "'" + rawSheetName.replace(/'/g, "''") + "'";
-      const valuesRes = await sheets.spreadsheets.values.get({
-        spreadsheetId: args.spreadsheetId,
-        range: `${quotedSheet}!${a1Range}`,
-        valueRenderOption: 'FORMATTED_VALUE',
-      });
-      const values = valuesRes.data.values || [];
-      const lines = values.map((row) => row.map((cell) => String(cell)).join('\t').trimEnd()).filter((line) => line.length > 0);
-      quotedText = lines.length > 0 ? lines.join('\n') : undefined;
-      locationLabel = `${rawSheetName}!${a1Range}`;
-      cellUrl = `https://docs.google.com/spreadsheets/d/${args.spreadsheetId}/edit#gid=${sheetId}&range=${encodeURIComponent(a1Range)}`;
-    }
-    const content = args.includeCellLink && cellUrl ? `${args.content}\n\n→ ${locationLabel}: ${cellUrl}` : args.content;
-    const response = await drive.comments.create({
-      fileId: args.spreadsheetId,
-      fields: 'id,quotedFileContent,createdTime',
-      requestBody: {
-        content,
-        ...(quotedText ? { quotedFileContent: { value: quotedText, mimeType: 'text/plain' } } : {}),
-      },
-    });
-    const linkNote =
-      args.includeCellLink && cellUrl
-        ? ` A click-through link to ${locationLabel} was added to the comment body so users can jump to the target cell.`
-        : locationLabel
-          ? ` Target location: ${locationLabel}.`
-          : '';
-    return (
-      `Comment added successfully. Comment ID: ${response.data.id}.` +
-      linkNote +
-      ' Note: the Drive API cannot natively anchor spreadsheet comments to a cell in the Sheets UI; use the click-through link to navigate to the location.'
-    );
-  } catch (error: any) {
-    log.error(`Error creating sheets comment: ${error.message || error}`);
-    if (error instanceof UserError) throw error;
-    const errorDetails = error.response?.data?.error?.message || error.message || 'Unknown error';
-    throw new UserError(`Failed to create spreadsheet comment: ${errorDetails}`);
   }
 }
 });
@@ -7578,6 +7798,33 @@ server.addTool({
   }
 });
 
+// --- triage_inbox ---
+server.addTool({
+  name: 'triage_inbox',
+  description: 'Fetches unread inbox emails with excerpts and rough hints (newsletter, meeting, question, action) in one call. Judge by the text; the hints are only keyword matches.',
+  parameters: z.object({
+    maxResults: z.number().int().min(1).max(50).optional().default(20),
+    query: z.string().optional().describe('Extra Gmail search, e.g. "newer_than:2d".'),
+    excerptLength: z.number().int().min(0).max(2000).optional().default(400),
+  }),
+  execute: async (args, { log }) => {
+    const gmail = await getGmailClient();
+    log.info(`Triaging inbox (max ${args.maxResults ?? 20})`);
+    try {
+      const { summary, messages } = await GmailHelpers.triageInbox(gmail, {
+        maxResults: args.maxResults ?? 20,
+        query: args.query,
+        excerptLength: args.excerptLength ?? 400,
+      });
+      return `${JSON.stringify(summary, null, 2)}\n\n${GmailHelpers.wrapUntrustedContent(JSON.stringify(messages, null, 2))}`;
+    } catch (error: any) {
+      log.error(`Error triaging inbox: ${error.message}`);
+      if (error instanceof UserError) throw error;
+      throw new UserError(`Failed to triage inbox: ${error.message}`);
+    }
+  }
+});
+
 // --- modify_email ---
 server.addTool({
   name: 'modify_email',
@@ -8434,7 +8681,7 @@ server.addTool({
 // --- update_draft ---
 server.addTool({
   name: 'update_draft',
-  description: 'Updates an existing draft with new content.',
+  description: 'Replaces a draft\'s recipients, subject and body. It stays in its conversation and keeps its attachments.',
   parameters: z.object({
     draftId: z.string().describe('ID of the draft to update.'),
     to: z.array(z.string().email()).describe('List of recipient email addresses.'),
@@ -8445,13 +8692,17 @@ server.addTool({
       .describe('Content type of the email.'),
     cc: z.array(z.string().email()).optional().describe('CC recipients.'),
     bcc: z.array(z.string().email()).optional().describe('BCC recipients.'),
+    attachments: z.array(z.string()).optional().describe('File paths to add.'),
+    keepAttachments: z.boolean().optional().default(true).describe('Keep files already attached.'),
   }),
   execute: async (args, { log }) => {
     const gmail = await getGmailClient();
     log.info(`Updating draft: ${args.draftId}`);
 
     try {
-      const rawEmail = GmailHelpers.createSimpleEmail({
+      // drafts.update replaces the whole message, so carry over the conversation and files.
+      const current = await GmailHelpers.readDraftForUpdate(gmail, args.draftId, args.keepAttachments !== false);
+      const rawEmail = await GmailHelpers.createEmailWithAttachments({
         to: args.to,
         cc: args.cc,
         bcc: args.bcc,
@@ -8459,14 +8710,21 @@ server.addTool({
         body: args.body,
         htmlBody: args.htmlBody,
         mimeType: args.mimeType,
+        attachments: args.attachments,
+        existingAttachments: current.attachments,
+        inReplyTo: current.inReplyTo,
+        references: current.references,
       });
 
-      const draft = await GmailHelpers.updateDraft(gmail, args.draftId, rawEmail);
+      const draft = await GmailHelpers.updateDraft(gmail, args.draftId, rawEmail, current.threadId);
 
       return JSON.stringify({
         success: true,
         draftId: draft.id,
         messageId: draft.message?.id,
+        threadId: draft.message?.threadId,
+        attachmentsCount: current.attachments.length + (args.attachments?.length || 0),
+        ...(current.droppedInlineImages.length ? { inlineImagesRemoved: current.droppedInlineImages } : {}),
       }, null, 2);
     } catch (error: any) {
       log.error(`Error updating draft: ${error.message}`);
@@ -8533,7 +8791,6 @@ server.addTool({
 // --- Server Startup ---
 async function startServer() {
 try {
-await initializeGoogleClient(); // Authorize BEFORE starting listeners
 console.error("Starting Ultimate Google Docs, Sheets & Slides MCP server...");
 
       // Transport is selectable via MCP_TRANSPORT env var.
@@ -8553,6 +8810,13 @@ console.error("Starting Ultimate Google Docs, Sheets & Slides MCP server...");
           process.exit(0);
         });
       }
+
+      // Sign in after the transport is up, so a login problem never stops the server:
+      // tools stay listed and report the problem when called.
+      void startGoogleClientInitialization().catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`${message} The server is still running; tool calls will retry.`);
+      });
 
       // Honor explicit termination signals on both transports
       process.on('SIGTERM', () => process.exit(0));
