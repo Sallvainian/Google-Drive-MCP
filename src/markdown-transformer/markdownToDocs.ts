@@ -1,7 +1,6 @@
 // src/markdown-transformer/markdownToDocsRequests.ts
 import { docs_v1 } from 'googleapis';
-import MarkdownIt from 'markdown-it';
-import type Token from 'markdown-it/lib/token.mjs';
+import MarkdownItParser, { type MarkdownIt, type Token } from 'markdown-it';
 import {
   buildUpdateTextStyleRequest,
   buildUpdateParagraphStyleRequest,
@@ -11,19 +10,22 @@ import { MarkdownConversionError } from '../types.js';
 // --- Markdown-it Setup ---
 
 function createParser(): MarkdownIt {
-  return new MarkdownIt({
+  const parser = new MarkdownItParser({
     html: false,
     linkify: true,
     typographer: false,
     breaks: false,
     xhtmlOut: false,
   });
+  // Off by default since markdown-it 15; keeps www.example.com and example.org as links.
+  parser.linkify.set({ fuzzyLink: true });
+  return parser;
 }
 
 function getLinkHref(token: Token): string | null {
   if (token.type !== 'link_open') return null;
-  const hrefAttr = token.attrs?.find((attr: [string, string]) => attr[0] === 'href');
-  return hrefAttr ? hrefAttr[1] : null;
+  const hrefAttr = token.attrs?.find(([name]) => name === 'href');
+  return hrefAttr ? String(hrefAttr[1]) : null;
 }
 
 function getHeadingLevel(token: Token): number | null {
