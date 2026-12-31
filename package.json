@@ -23,7 +23,6 @@
     "zod": "^4.6.4"
   },
   "devDependencies": {
-    "@seontechnologies/playwright-utils": "^4.7.0",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^26.5.1",
     "tsx": "^4.19.3",
