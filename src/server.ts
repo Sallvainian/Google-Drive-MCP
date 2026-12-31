@@ -3020,7 +3020,7 @@ parameters: z.object({
   maxResults: z.number().int().min(1).max(100).optional().default(20).describe('Maximum number of documents to return (1-100).'),
   query: z.string().optional().describe('Search query to filter documents by name or content.'),
   searchIn: z.enum(['name', 'content', 'both']).optional().default('name').describe('Where to search when query is provided: document name, content, or both. Note: content/both searches cannot be sorted.'),
-  orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order for results. Ignored when searchIn is "content" or "both" (Google API limitation).'),
+  orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order: name A-Z, dates newest first. Ignored when searchIn is "content" or "both" (Google API limitation).'),
 }),
 execute: async (args, { log }) => {
 const drive = await getDriveClient();
@@ -3045,7 +3045,7 @@ try {
   const response = await drive.files.list({
     q: queryString,
     pageSize: args.maxResults,
-    ...(usesFullText ? {} : { orderBy: args.orderBy === 'name' ? 'name' : args.orderBy }),
+    ...(usesFullText ? {} : { orderBy: args.orderBy === 'name' ? 'name' : `${args.orderBy} desc` }),
     fields: 'files(id,name,modifiedTime,createdTime,size,webViewLink,owners(displayName,emailAddress))',
     supportsAllDrives: true,
     includeItemsFromAllDrives: true,
@@ -3915,6 +3915,7 @@ parameters: z.object({
   localFilePath: z.string().describe('Absolute path to the local file to upload.'),
   parentFolderId: z.string().optional().describe('ID of the Drive folder to upload into. If not provided, uploads to Drive root.'),
   fileName: z.string().optional().describe('Optional custom name for the file in Drive. If not provided, uses the local file name.'),
+  convertToGoogleFormat: z.boolean().optional().default(false).describe('Convert .docx to a Doc, .xlsx/.csv to a Sheet, .pptx to Slides.'),
 }),
 execute: async (args, { log }) => {
 const drive = await getDriveClient();
@@ -3930,34 +3931,13 @@ if (!fs.existsSync(args.localFilePath)) {
 const fileName = args.fileName || path.basename(args.localFilePath);
 const ext = path.extname(args.localFilePath).toLowerCase();
 
-const mimeTypeMap: { [key: string]: string } = {
-  '.pdf': 'application/pdf',
-  '.doc': 'application/msword',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xls': 'application/vnd.ms-excel',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.ppt': 'application/vnd.ms-powerpoint',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.csv': 'text/csv',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.webp': 'image/webp',
-  '.zip': 'application/zip',
-  '.mp4': 'video/mp4',
-  '.mp3': 'audio/mpeg',
-};
-
-const mimeType = mimeTypeMap[ext] || 'application/octet-stream';
+const mimeType = DriveHelpers.UPLOAD_MIME_TYPES[ext] || 'application/octet-stream';
+const conversion = args.convertToGoogleFormat ? DriveHelpers.googleConversionFor(args.localFilePath, fileName) : null;
 
 try {
-  const fileMetadata: drive_v3.Schema$File = {
-    name: fileName,
-  };
+  const fileMetadata: drive_v3.Schema$File = conversion
+    ? { name: conversion.name, mimeType: conversion.mimeType }
+    : { name: fileName };
 
   if (args.parentFolderId) {
     fileMetadata.parents = [args.parentFolderId];
@@ -3976,6 +3956,9 @@ try {
   });
 
   const file = response.data;
+  if (conversion) {
+    return `Successfully uploaded and converted to a ${conversion.label}: "${file.name}" (ID: ${file.id})\nLink: ${file.webViewLink}`;
+  }
   return `Successfully uploaded "${file.name}" (ID: ${file.id})\nLink: ${file.webViewLink}\nSize: ${file.size} bytes`;
 } catch (error: any) {
   log.error(`Error uploading file: ${error.message || error}`);
@@ -3983,6 +3966,28 @@ try {
   if (error.code === 403) throw new UserError("Permission denied. Make sure you have write access to the destination folder.");
   throw new UserError(`Failed to upload file: ${error.message || 'Unknown error'}`);
 }
+}
+});
+
+server.addTool({
+name: 'replaceFileContent',
+description: 'Replaces a Drive file\'s content from a local file of the same type, keeping its ID, link, name, folder and sharing. Not for Google Docs, Sheets or Slides.',
+parameters: z.object({
+  fileId: z.string(),
+  localFilePath: z.string().describe('Absolute path.'),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Replacing content of ${args.fileId}`);
+  try {
+    return JSON.stringify(await DriveHelpers.replaceFileContent(drive, args.fileId, args.localFilePath), null, 2);
+  } catch (error: any) {
+    log.error(`Error replacing file content: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File not found. Check the file ID.');
+    if (error.code === 403) throw new UserError('Permission denied. Make sure you have write access to this file.');
+    throw new UserError(`Failed to replace file content: ${error.message || 'Unknown error'}`);
+  }
 }
 });
 
@@ -4191,6 +4196,31 @@ try {
   if (error.code === 'EACCES') throw new UserError(`Permission denied writing to: ${args.savePath}. Check directory permissions.`);
   throw new UserError(`Failed to download file: ${error.message || 'Unknown error'}`);
 }
+}
+});
+
+server.addTool({
+name: 'exportDocToPdf',
+description: 'Saves a Google Doc as a PDF in Drive. A PDF of the same name in the folder is updated in place, keeping its link.',
+parameters: z.object({
+  documentId: z.string(),
+  parentFolderId: z.string().optional().describe('Defaults to the Doc\'s folder.'),
+  fileName: z.string().optional().describe('Defaults to the Doc\'s name.'),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  const docs = await getDocsClient();
+  log.info(`Exporting Doc ${args.documentId} to PDF`);
+  try {
+    const result = await DriveHelpers.exportDocToPdf(drive, docs, args, (id, mimeType) => exportViaWebUrl(id, mimeType, 'pdf'));
+    return JSON.stringify(result, null, 2);
+  } catch (error: any) {
+    log.error(`Error exporting Doc to PDF: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('Doc or folder not found. Check the IDs.');
+    if (error.code === 403) throw new UserError('Permission denied. You need read access to the Doc and write access to the folder or existing PDF.');
+    throw new UserError(`Failed to export Doc to PDF: ${error.message || 'Unknown error'}`);
+  }
 }
 });
 
@@ -4838,7 +4868,7 @@ description: 'Lists Google Spreadsheets from your Google Drive with optional fil
 parameters: z.object({
   maxResults: z.number().int().min(1).max(100).optional().default(20).describe('Maximum number of spreadsheets to return (1-100).'),
   query: z.string().optional().describe('Search query to filter spreadsheets by name or content.'),
-  orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order for results.'),
+  orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order: name A-Z, dates newest first.'),
 }),
 execute: async (args, { log }) => {
   const drive = await getDriveClient();
@@ -4856,7 +4886,7 @@ execute: async (args, { log }) => {
     const response = await drive.files.list({
       q: queryString,
       pageSize: args.maxResults,
-      orderBy: args.orderBy === 'name' ? 'name' : args.orderBy,
+      orderBy: args.orderBy === 'name' ? 'name' : `${args.orderBy} desc`,
       fields: 'files(id,name,modifiedTime,createdTime,size,webViewLink,owners(displayName,emailAddress))',
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
@@ -5052,6 +5082,34 @@ execute: async (args, { log }) => {
     if (error instanceof UserError) throw error;
     const errorDetails = error.response?.data?.error?.message || error.message || 'Unknown error';
     throw new UserError(`Failed to create spreadsheet comment: ${errorDetails}`);
+  }
+}
+});
+
+server.addTool({
+name: 'setDropdownValidation',
+description: 'Adds or removes a dropdown list on a range of cells.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  range: z.string().describe('A1 notation range to apply the dropdown to.'),
+  values: z.array(z.string()).optional().describe('Dropdown options. Omit to remove validation.'),
+  strict: z.boolean().optional().default(true).describe('If true, reject values not in the list.'),
+  inputMessage: z.string().optional().describe('Help text shown when the cell is selected.'),
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  const isClearing = !args.values || args.values.length === 0;
+  log.info(`${isClearing ? 'Clearing' : 'Setting'} dropdown validation on "${args.range}"`);
+  try {
+    await SheetsHelpers.setDropdownValidation(sheets, args.spreadsheetId, args.range, args.values, args.strict, args.inputMessage);
+    if (isClearing) {
+      return `Successfully removed dropdown validation from range "${args.range}".`;
+    }
+    return `Successfully added dropdown validation to range "${args.range}" with ${args.values!.length} options: ${args.values!.join(', ')}.`;
+  } catch (error: any) {
+    log.error(`Error setting dropdown validation: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to set dropdown validation: ${error.message || 'Unknown error'}`);
   }
 }
 });
@@ -5397,34 +5455,6 @@ execute: async (args, { log }) => {
     log.error(`Error freezing rows/columns: ${error.message || error}`);
     if (error instanceof UserError) throw error;
     throw new UserError(`Failed to freeze rows/columns: ${error.message || 'Unknown error'}`);
-  }
-}
-});
-
-server.addTool({
-name: 'setDropdownValidation',
-description: 'Adds or removes a dropdown list on a range of cells.',
-parameters: z.object({
-  spreadsheetId: z.string().describe('The spreadsheet ID.'),
-  range: z.string().describe('A1 notation range to apply the dropdown to.'),
-  values: z.array(z.string()).optional().describe('Dropdown options. Omit to remove validation.'),
-  strict: z.boolean().optional().default(true).describe('If true, reject values not in the list.'),
-  inputMessage: z.string().optional().describe('Help text shown when the cell is selected.'),
-}),
-execute: async (args, { log }) => {
-  const sheets = await getSheetsClient();
-  const isClearing = !args.values || args.values.length === 0;
-  log.info(`${isClearing ? 'Clearing' : 'Setting'} dropdown validation on "${args.range}"`);
-  try {
-    await SheetsHelpers.setDropdownValidation(sheets, args.spreadsheetId, args.range, args.values, args.strict, args.inputMessage);
-    if (isClearing) {
-      return `Successfully removed dropdown validation from range "${args.range}".`;
-    }
-    return `Successfully added dropdown validation to range "${args.range}" with ${args.values!.length} options: ${args.values!.join(', ')}.`;
-  } catch (error: any) {
-    log.error(`Error setting dropdown validation: ${error.message || error}`);
-    if (error instanceof UserError) throw error;
-    throw new UserError(`Failed to set dropdown validation: ${error.message || 'Unknown error'}`);
   }
 }
 });
@@ -6505,7 +6535,7 @@ server.addTool({
   parameters: z.object({
     maxResults: z.number().int().min(1).max(100).optional().default(20).describe('Maximum number of presentations to return (1-100).'),
     query: z.string().optional().describe('Search query to filter presentations by name.'),
-    orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order for results.'),
+    orderBy: z.enum(['name', 'modifiedTime', 'createdTime']).optional().default('modifiedTime').describe('Sort order: name A-Z, dates newest first.'),
   }),
   execute: async (args, { log }) => {
     const drive = await getDriveClient();
@@ -6520,7 +6550,7 @@ server.addTool({
       const response = await drive.files.list({
         q: queryString,
         pageSize: args.maxResults,
-        orderBy: args.orderBy === 'name' ? 'name' : args.orderBy,
+        orderBy: args.orderBy === 'name' ? 'name' : `${args.orderBy} desc`,
         fields: 'files(id,name,modifiedTime,createdTime,size,webViewLink,owners(displayName,emailAddress))',
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,

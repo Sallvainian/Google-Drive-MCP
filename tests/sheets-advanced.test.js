@@ -113,7 +113,6 @@ const ADVANCED_NAMES = [
   'readCellFormat',
   'setCellBorders',
   'freezeRowsAndColumns',
-  'setDropdownValidation',
   'setColumnWidths',
   'setRowHeights',
   'autoResizeColumns',
@@ -136,7 +135,7 @@ const ADVANCED_NAMES = [
 ];
 
 describe('sheets-advanced catalog', () => {
-  it('registers the 29 advanced names and not default sheets/docs tools', () => {
+  it('registers the 28 advanced names and not default sheets/docs tools', () => {
     assert.deepStrictEqual([...tools.keys()], ADVANCED_NAMES);
     assert.equal(tools.has('readSpreadsheet'), false);
     assert.equal(tools.has('formatSpreadsheetCells'), false);

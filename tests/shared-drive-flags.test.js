@@ -166,15 +166,15 @@ const exportCalls = fileCalls.filter((c) => c.method === 'export');
 const flaggedFileCalls = fileCalls.filter((c) => c.method !== 'export');
 
 describe('shared-drive flags', () => {
-  it('keeps 38 drive.files.* calls and 5 drive.permissions.* calls', () => {
-    assert.strictEqual(fileCalls.length, 38);
+  it('keeps 46 drive.files.* calls and 5 drive.permissions.* calls', () => {
+    assert.strictEqual(fileCalls.length, 46);
     assert.strictEqual(permissionCalls.length, 5);
     const permissionMethods = permissionCalls.map((c) => c.method).sort();
     assert.deepStrictEqual(permissionMethods, ['create', 'create', 'create', 'delete', 'list'].sort());
   });
 
   it('puts supportsAllDrives and includeItemsFromAllDrives on every files.list params object', () => {
-    assert.strictEqual(listCalls.length, 9);
+    assert.strictEqual(listCalls.length, 10);
     for (const call of listCalls) {
       assert.equal(
         objectHasKey(call.paramsText, 'supportsAllDrives'),
@@ -194,7 +194,7 @@ describe('shared-drive flags', () => {
   });
 
   it('puts supportsAllDrives on every files.* params object except files.export', () => {
-    assert.strictEqual(flaggedFileCalls.length, 37);
+    assert.strictEqual(flaggedFileCalls.length, 44);
     for (const call of flaggedFileCalls) {
       assert.equal(
         objectHasKey(call.paramsText, 'supportsAllDrives'),
@@ -208,12 +208,13 @@ describe('shared-drive flags', () => {
   });
 
   it('leaves files.export params as fileId and mimeType only', () => {
-    assert.strictEqual(exportCalls.length, 1);
-    const params = exportCalls[0].paramsText;
-    assert.equal(objectHasKey(params, 'supportsAllDrives'), false);
-    assert.equal(objectHasKey(params, 'includeItemsFromAllDrives'), false);
-    const keys = objectKeys(params);
-    assert.deepStrictEqual(keys.sort(), ['fileId', 'mimeType'].sort());
+    assert.strictEqual(exportCalls.length, 2);
+    for (const { paramsText: params } of exportCalls) {
+      assert.equal(objectHasKey(params, 'supportsAllDrives'), false);
+      assert.equal(objectHasKey(params, 'includeItemsFromAllDrives'), false);
+      const keys = objectKeys(params);
+      assert.deepStrictEqual(keys.sort(), ['fileId', 'mimeType'].sort());
+    }
     const exportCall = serverSrc.slice(
       serverSrc.indexOf('drive.files.export('),
       serverSrc.indexOf('drive.files.export(') + 220

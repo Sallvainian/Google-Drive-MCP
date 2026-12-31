@@ -55,7 +55,8 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Spreadsheet Info:** Get detailed metadata and sheet list with `getSpreadsheetInfo`
 - **Create Spreadsheets:** Create new spreadsheets with `createSpreadsheet` (optionally with initial data)
 - **Add Sheets:** Add new sheets/tabs to spreadsheets with `addSpreadsheetSheet`
-- **List Spreadsheets:** Find and list spreadsheets with `listGoogleSheets`
+- **Dropdown Lists:** Add or remove a dropdown on a range of cells with `setDropdownValidation`
+- **List Spreadsheets:** Find and list spreadsheets, newest first, with `listGoogleSheets`
 
 ### 🆕 Google Drive File Management
 
@@ -63,6 +64,9 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Document Information:** Get detailed metadata with `getDocumentInfo`
 - **Folder Management:** Create folders (`createFolder`), list contents (`listFolderContents`), get info (`getFolderInfo`)
 - **File Operations:** Move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
+- **PDF Export:** Save a Google Doc as a PDF in Drive with `exportDocToPdf`. It updates a PDF of the same name in the folder in place, so its link keeps working, and warns if the Doc has pending suggestions
+- **Upload and Convert:** Upload local files with `uploadFile`. Set `convertToGoogleFormat` to turn `.docx` into a Doc, `.xlsx` or `.csv` into a Sheet, or `.pptx` into Slides
+- **Replace File Content:** Swap in a new version of a PDF, Office or other uploaded file with `replaceFileContent`, keeping its link, folder and sharing
 - **Plain-text Files:** Create, read and edit `.md` and other text files in place with `createMarkdownFile`, `readMarkdownFile` and `updateMarkdownFile`
 - **Document Creation:** Create new docs (`createDocument`) or from templates (`createFromTemplate`)
 
