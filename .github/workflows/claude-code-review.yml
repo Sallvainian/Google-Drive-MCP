@@ -37,8 +37,8 @@ jobs:
 
       # The review agent's sandbox has no network to the npm registry, so
       # `npm ci` can never succeed once the agent is running. Install here,
-      # where the runner has network — the agent then builds and runs the test
-      # suite against a ready node_modules, offline.
+      # where the runner has network — the agent then runs `npm run build` and
+      # `npm test` against a ready node_modules, offline.
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -57,6 +57,9 @@ jobs:
           # existing one, so a PR accumulates one comment per run and can show a
           # finished review beside a still-running placeholder from the next push.
           use_sticky_comment: true
+          # Run subagents in the foreground. In the background, a review can split
+          # the work into parts, finish one, and end with no verdict posted.
+          settings: '{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}'
           allowed_bots: 'claude'
           prompt: |
             REPO: ${{ github.repository }}
@@ -73,10 +76,9 @@ jobs:
 
             ## Before reviewing
 
-            1. Read `AGENTS.md`. It is the authoritative statement of this repo's
-               policy, layout, conventions and known pitfalls. The checklist below
-               is an index into it, not a replacement — where the two disagree,
-               `AGENTS.md` wins.
+            1. Read `AGENTS.md` (it may already be in your context). It is the
+               authoritative statement of this repo's policy, layout, conventions
+               and known pitfalls.
             2. Run `gh pr diff ${{ github.event.pull_request.number }}` to get the full diff.
             3. Check if the diff ONLY contains lockfiles, markdown, version bumps or
                auto-generated files. If so, skip the review entirely and make your
@@ -100,50 +102,15 @@ jobs:
             findings that failed this gate; it carries its own additional bar, below.
 
             `AGENTS.md` deliberately names code that ALREADY violates its own rules —
-            the 26 `console.log()` calls in the Docs and Slides helpers, the three
-            helpers that throw `NotImplementedError`, the inconsistent indentation in
-            `src/server.ts`. That is documentation of known debt, not a work list.
-            Report it only if THIS diff touches that code and leaves it worse. Opening
-            a review by relisting it is a failed review.
+            documentation of known debt, not a work list. Report it only if THIS
+            diff touches that code and leaves it worse. Opening a review by
+            relisting it is a failed review.
 
-            ## Project-specific checks
+            ## Project checks
 
-            Run these first — they are where real bugs in this repo live. Each line
-            indexes a rule in `AGENTS.md`; read the full statement there before
-            reporting against it.
-
-            1. **stdout is the MCP protocol.** Any new `console.log()` in `src/`
-               corrupts the stdio transport. `console.error()` only. The 26 existing
-               calls are known debt, not the local style.
-            2. **Tool return contract.** Every tool's `execute` must return a `string`.
-               Returning an object is a bug. Errors the model should see are thrown as
-               `UserError` (FastMCP); a plain `Error` is for internal faults only.
-            3. **Auth fallback paths.** `src/auth.ts` falls through to `token.json`
-               only for the recoverable errors listed at `auth.ts:76-83` and throws on
-               anything else; an account mismatch skips straight to interactive OAuth.
-               All three paths are deliberate — flag a diff that collapses them.
-            4. **Account pinning.** `enforceRequiredAccount()` runs at two sites and
-               `auth.ts:314` fires before the token is written. That ordering is what
-               stops a wrong-account login reaching `token.json` and keeps the Personal
-               and Work instances apart. Flag anything that bypasses or reorders it.
-            5. **Process handlers.** No competing `uncaughtException` /
-               `unhandledRejection` handlers and no duplicate
-               `installTokenRefreshListener()`. The deliberate exits (dead stdio, a
-               rejection storm) are not bugs.
-            6. **Batch index drift.** Batch updates over 50 requests are split and run
-               sequentially, and document indices shift between batches. Requests must
-               be built against the state the batch will actually see.
-            7. **Download fallback.** `downloadFile` retries through
-               `exportViaWebUrl()` on any 403 from `files.export`. Flag a new export
-               path that skips that fallback.
-            8. **Index bases differ per API.** Docs is 1-based, Sheets 0-based, Slides
-               positions are points (72pt = 1 inch). Mixing them is a real bug.
-            9. **Imports and build.** Relative imports carry `.js` even from `.ts`
-               (NodeNext). Google clients initialize lazily via `getDocsClient()` and
-               siblings, never at module load.
-            10. **Secrets and tooling.** `credentials.json` and `token.json` must never
-                be committed. No linter or formatter is configured — do not suggest
-                adding one, and do not flag reformatting of a file the diff touches.
+            Check the diff against every rule in `AGENTS.md` first — that is where
+            real bugs in this repo live. Quote the rule for any finding against it,
+            as the filter gate requires.
 
             ## General checks
 
@@ -161,8 +128,8 @@ jobs:
             and owns it. Deliver the ENTIRE review by updating that comment with
             `mcp__github_comment__update_claude_comment`. Do not call `gh pr comment`
             — that creates a second, unowned comment which `use_sticky_comment`
-            cannot dedupe. Never post inline comments. Never split findings across
-            several comments.
+            cannot dedupe, which is exactly the accumulation this setup avoids.
+            Never post inline comments. Never split findings across several comments.
 
             Use this structure, omitting any section that would be empty:
 
@@ -189,7 +156,8 @@ jobs:
               suggestion. Internal consistency, stale or inaccurate comments, naming,
               and scope-creep observations never clear this bar on their own.
 
-            Order suggestions by user impact, highest first. There is no cap: every
+            Order suggestions by user impact, highest first — the one affecting the
+            most users, or costing them the most, leads. There is no cap: every
             suggestion clearing both bars belongs in the list, however many that is.
 
             **Minor** — at most ONE line, total, for findings that pass the filter
@@ -217,4 +185,4 @@ jobs:
           claude_args: |
             --model claude-opus-5-5
             --effort high
-            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*),Bash(npm run build),Bash(node --test tests/*.test.js)"
+            --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh api:*),Bash(npm ci),Bash(npm run build),Bash(npm test)"

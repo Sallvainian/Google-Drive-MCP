@@ -27,7 +27,8 @@ jobs:
       # PR comment can now reach a branch through this job.
       contents: write
       # write (not read) on both: this workflow answers by posting a comment, on
-      # issues as well as PRs, which the read-only defaults silently forbid.
+      # issues as well as PRs, which the read-only defaults silently forbid. The
+      # action's own docs/setup.md shows write for each.
       pull-requests: write
       issues: write
       id-token: write
