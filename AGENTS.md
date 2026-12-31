@@ -26,7 +26,7 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
 - Helper modules: `googleDocsApiHelpers.ts`, `googleSheetsApiHelpers.ts`,
   `googleSlidesApiHelpers.ts`, `googleDriveApiHelpers.ts`, `googleGmailApiHelpers.ts`,
   plus `gmailLabelManager.ts`, `gmailFilterManager.ts`, `markdown-transformer/`,
-  and `mcpTransport.ts`. Helpers that call an API take the typed client as first parameter.
+  `suggestions.ts` and `mcpTransport.ts`. Helpers that call an API take the typed client as first parameter.
 - Auth, token handling and account pinning: `src/auth.ts`.
 - Reusable Zod schemas: `src/types.ts`; one-off tool schemas stay inline in `server.ts`.
 
@@ -80,11 +80,22 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   violate this in `googleDocsApiHelpers.ts` and `googleSlidesApiHelpers.ts` and the
   client tolerates them today; treat them as debt, not as the local style.
 - Batch updates over 50 requests are split and executed sequentially, and document
-  indices shift between batches (`googleDocsApiHelpers.ts:10`, `:73-75`). Build
+  indices shift between batches (`executeBatchUpdate` in `googleDocsApiHelpers.ts`). Build
   requests against the document state that batch will actually see, not the original.
   Inside a single Docs batch, order index-shifting edits from the end of the document
   to the beginning (`markdown-transformer/markdownToDocs.ts:1048-1049`); the API
   applies requests in array order.
+- Tools that edit an existing Doc write suggestions by default. `SUGGESTABLE_TOOLS` in
+  `suggestions.ts` adds the `suggest` parameter, and `executeBatchUpdate` adds `writeMode`
+  to every batch. Add a new Doc-editing tool to that set and write through
+  `executeBatchUpdate`; a direct `docs.documents.batchUpdate` call bypasses it.
+- Positions used for a Doc edit must come from a `SUGGESTIONS_INLINE` read
+  (`SUGGESTIONS_VIEW_MODE`). `PREVIEW_WITHOUT_SUGGESTIONS` leaves pending suggestions out
+  of the count, so the edit lands in the wrong place.
+- The transport starts before sign-in, so a tool cannot assume `authClient` is set: get
+  clients through `getDocsClient()` and siblings. Startup and tool calls share one
+  sign-in attempt (`startGoogleClientInitialization`) because the OAuth callback uses a
+  fixed port.
 - After adding an OAuth scope, delete `token.json` and re-authenticate — the old token
   lacks the new scope and fails confusingly.
 - Do not restructure `src/auth.ts` to hard-fail on a bad `GOOGLE_REFRESH_TOKEN`. It falls
@@ -100,9 +111,9 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
 - Do not add competing `uncaughtException`/`unhandledRejection` handlers, or duplicate
   `installTokenRefreshListener()` (registered at `auth.ts:117,153,396`). The handlers
   exit deliberately in three cases — dead stdio (EPIPE/EBADF) and a rejection storm of
-  10 within 60s (`server.ts:117-161`). Those exits are not bugs.
+  10 within 60s (the `process.on` handlers in `server.ts`). Those exits are not bugs.
 - `downloadFile` retries through `exportViaWebUrl()` on any 403 from `files.export`
-  (`server.ts:4077-4080`). That covers Drive's ~10MB export ceiling, but it is a
+  (its `exportError.code === 403` branch). That covers Drive's ~10MB export ceiling, but it is a
   status-code branch, not a size check, so a genuine permission-denied takes the same
   path. Do not add export paths that skip the fallback.
 - Three helpers throw `NotImplementedError`, not slow paths to optimize:

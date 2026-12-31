@@ -19,6 +19,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Append to Documents:** Add text to documents with `appendToGoogleDoc`
 - **Insert Text:** Place text at specific positions with `insertText`
 - **Delete Content:** Remove content from a document with `deleteRange`
+- **Suggested Edits:** Tools that edit an existing document save their changes as suggestions for you to accept or reject. Pass `suggest: false` to edit directly. List them with `listSuggestions`, act on them with `manageSuggestions`, and show them in reads with `showSuggestions`. Adding or renaming a tab, setting a column width, cloning a table and creating a document always apply directly
 - **Tab Support:** Work with multi-tab documents using `listDocumentTabs` and optional `tabId` parameter in read/write operations
 
 ### Formatting & Styling
@@ -37,8 +38,9 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 ### 🆕 Comment Management
 
 - **List Comments:** View all comments in a document with `listComments` (shows author, date, and quoted text)
+- **List Spreadsheet Comments:** `listSheetsComments`, with an optional sheet and cell range. `getComment`, `replyToComment`, `resolveComment` and `deleteComment` also work on spreadsheets: pass the spreadsheet ID as `documentId`
 - **Get Comment Details:** Get specific comment with replies using `getComment`
-- **Add Comments:** Create new comments anchored to text with `addComment`
+- **Add Comments:** Comment on a document with `addComment`, or on a spreadsheet with `createSheetsComment`
 - **Reply to Comments:** Add replies to existing comments with `replyToComment`
 - **Resolve Comments:** Mark comments as resolved with `resolveComment`
 - **Delete Comments:** Remove comments from documents with `deleteComment`
@@ -48,6 +50,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Read Spreadsheets:** Read data from ranges with `readSpreadsheet` (supports A1 notation like "A1:B10" or "Sheet1!A1:B10")
 - **Write Data:** Write data to ranges with `writeSpreadsheet` (overwrites existing data)
 - **Append Rows:** Add new rows to sheets with `appendSpreadsheetRows`
+- **Insert and Delete Rows:** Add or remove whole rows anywhere in a sheet with `insertRows` and `deleteRows`
 - **Clear Ranges:** Clear cell values with `clearSpreadsheetRange`
 - **Spreadsheet Info:** Get detailed metadata and sheet list with `getSpreadsheetInfo`
 - **Create Spreadsheets:** Create new spreadsheets with `createSpreadsheet` (optionally with initial data)
@@ -60,6 +63,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Document Information:** Get detailed metadata with `getDocumentInfo`
 - **Folder Management:** Create folders (`createFolder`), list contents (`listFolderContents`), get info (`getFolderInfo`)
 - **File Operations:** Move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
+- **Plain-text Files:** Create, read and edit `.md` and other text files in place with `createMarkdownFile`, `readMarkdownFile` and `updateMarkdownFile`
 - **Document Creation:** Create new docs (`createDocument`) or from templates (`createFromTemplate`)
 
 ### 🆕 Google Slides Support
@@ -70,6 +74,11 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Elements:** Add text boxes (`addTextBox`), shapes (`addShape`), images (`addImage`), tables (`addTable`)
 - **Content Editing:** Insert or replace text in elements with `insertTextInElement`, update speaker notes with `updateSpeakerNotes`
 - **Element Management:** Delete elements with `deleteElement`
+
+### Gmail
+
+- **Inbox Triage:** Get up to 50 unread inbox emails with excerpts in one call with `triage_inbox`
+- **Drafts:** `update_draft` keeps a draft in its conversation and keeps its attachments (`keepAttachments: false` removes them; `attachments` adds files)
 
 ### Integration
 
@@ -480,11 +489,9 @@ While this MCP server provides comprehensive Google Docs, Sheets, and Drive func
 - **Workaround**: Comments created manually in the Google Docs UI are properly anchored
 - **Other Operations**: Reply, delete, and list operations work correctly on all comments regardless of how they were created
 
-### Comment Resolution
+### Spreadsheet Comment Locations
 
-**Resolved Status May Not Persist**: The `resolveComment` tool attempts to mark comments as resolved, but the Drive API v3 does not fully support this operation for Google Docs files. The resolved status may not persist or be visible in the Google Docs UI.
-
-- **Workaround**: Resolve comments manually in the Google Docs web interface
+**Some Comments Have No Known Cell**: Google does not always say which cell a comment made in the Sheets UI belongs to. When you filter `listSheetsComments` by sheet or range, those comments are returned separately under `unknownLocation`.
 
 ### Converted Documents
 
