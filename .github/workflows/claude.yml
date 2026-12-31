@@ -43,14 +43,14 @@ jobs:
       # otherwise checks out the repo and nothing else.
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
 
       - run: npm ci
 
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@main
+        uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: '--model claude-opus-5-5 --effort high'
@@ -79,9 +79,8 @@ jobs:
               directly: the tests import from `dist/`, which is gitignored, so an
               unbuilt tree has nothing to test against.
             - `npm test` — pretest `tsc` then `node --test tests/*.test.js`
-              (`package.json`). Do not invoke `node --test tests/` (the
-              directory): Node 24 resolves that as a module and fails with
-              MODULE_NOT_FOUND.
+              (`package.json`). Use this rather than `node --test tests/`,
+              which skips the `tsc` step.
 
             There is no linter and no `lint` script, by design. Do not add one and
             do not reformat a file you are editing — `src/server.ts` indentation is

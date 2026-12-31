@@ -36,18 +36,19 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   (`tsc`) first, so a fresh clone compiles `dist/` before the suite imports it.
   `npm run build` is still `tsc` for a standalone compile.
 - `npm test` is `node --test tests/*.test.js`. Invoking that glob directly skips
-  pretest, so `dist/` must already exist. Do not run `node --test tests/` (the
-  directory) — Node 24 resolves it as a module and fails with MODULE_NOT_FOUND.
+  pretest, so `dist/` must already exist. Avoid `node --test tests/` (the
+  directory): it works on Node 26 but fails with MODULE_NOT_FOUND on Node 24.
 - No linter or formatter is configured. Do not add one uninvited; there is no `lint` script.
 - `tsconfig.json` covers `src/**/*` only — `tests/` is never typechecked.
 - CI: `.github/workflows/ci.yml` on `pull_request` runs `npm ci`, `npm run build`,
   `npm test` (`npm test` runs `tsc` again via pretest), then the token-cost gate
   (`scripts/capture-tools-list.mjs` as the live ListTools input,
   `scripts/measure-token-cost.py` plus `scripts/check-token-budget.js`) under
-  Node 24. The two Claude workflows only invoke
-  `anthropics/claude-code-action@main` after `npm ci`; they are not the gate.
-- `package.json` declares `"engines": { "node": ">=22" }`, matching README 22+. There is
-  no `.nvmrc`. ci.yml, claude.yml, and claude-code-review.yml all pin Node 24.
+  Node 26. The two Claude workflows only invoke
+  `anthropics/claude-code-action@v1` after `npm ci`; they are not the gate.
+- `package.json` declares `"engines": { "node": ">=22" }`, matching README 22+. That is
+  the supported minimum; development runs on Node 26, pinned in `.mise.toml` (mise) and
+  in ci.yml, claude.yml, and claude-code-review.yml. There is no `.nvmrc`.
 - Locally, `python3 scripts/measure-token-cost.py` needs tiktoken. If system Python
   lacks it, use `uv run --with tiktoken python scripts/measure-token-cost.py`. CI
   installs tiktoken with pip.

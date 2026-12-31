@@ -1,0 +1,4 @@
+[tools]
+# Tracks the newest 26.x (Node 26 LTS). CI pins the same major with node-version '26'.
+# Run `mise upgrade node` to pick up a newer 26.x.
+node = "26"
