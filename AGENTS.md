@@ -1,21 +1,20 @@
-<!-- bmad:context -->
-<!-- Verified 2026-09-17 against 11d9158. Managed by bmad-project-context; edits inside
-     this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
+<!-- Verified 2026-12-31 against 60679dd. -->
 
 ## Google-Drive-MCP
 
 FastMCP server over five Google Workspace APIs (Docs, Sheets, Slides, Drive, Gmail).
-TypeScript ESM on npm, no framework beyond FastMCP. Generated reference docs live
-in `docs/` — they are regenerated wholesale, not hand-edited.
+TypeScript ESM on npm, no framework beyond FastMCP.
 
 ## Policy
 
 - Never commit `credentials.json` or `token.json` — OAuth secrets, gitignored at `.gitignore:6-7`.
 - `.claude/skills/` is gitignored (vendor BMAD install). `.claude/` config stays
-  tracked. `.codex/`, `.cursor/` and `_bmad/` stay
+  tracked. `.agents/`, `.codex/`, `.cursor/` and `_bmad/` stay
   ignored. `_bmad-output/` is gitignored in full; bmad-loop copies it into
   worktrees via `scm.worktree_seed`. Keep it local: specs index unfixed
   findings by file and line, and this repo is public.
+- Never delete the files in `docs/`: they are not documentation. GitHub Pages publishes
+  that folder as the live privacy, terms and Google verification pages for OAuth.
 
 ## Where things are
 
@@ -32,26 +31,25 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
 
 ## Running and verifying
 
-- Tests import from `dist/`, which is gitignored. `npm test` runs a `pretest` hook
-  (`tsc`) first, so a fresh clone compiles `dist/` before the suite imports it.
-  `npm run build` is still `tsc` for a standalone compile.
-- `npm test` is `node --test tests/*.test.js`. Invoking that glob directly skips
-  pretest, so `dist/` must already exist. Avoid `node --test tests/` (the
-  directory): it works on Node 26 but fails with MODULE_NOT_FOUND on Node 24.
+- Tests import from `dist/`, which is gitignored. Use `npm test`: its `pretest` hook runs
+  `tsc` first. `node --test tests/*.test.js` skips that, so run `npm run build` before it.
+  Avoid `node --test tests/` (the directory): it works on Node 26 but fails with
+  MODULE_NOT_FOUND on Node 24.
 - No linter or formatter is configured. Do not add one uninvited; there is no `lint` script.
 - `tsconfig.json` covers `src/**/*` only — `tests/` is never typechecked.
-- CI: `.github/workflows/ci.yml` on `pull_request` runs `npm ci`, `npm run build`,
-  `npm test` (`npm test` runs `tsc` again via pretest), then the token-cost gate
-  (`scripts/capture-tools-list.mjs` as the live ListTools input,
-  `scripts/measure-token-cost.py` plus `scripts/check-token-budget.js`) under
-  Node 26. The two Claude workflows only invoke
-  `anthropics/claude-code-action@v1` after `npm ci`; they are not the gate.
-- `package.json` declares `"engines": { "node": ">=22" }`, matching README 22+. That is
-  the supported minimum; development runs on Node 26, pinned in `.mise.toml` (mise) and
-  in ci.yml, claude.yml, and claude-code-review.yml. There is no `.nvmrc`.
-- Locally, `python3 scripts/measure-token-cost.py` needs tiktoken. If system Python
-  lacks it, use `uv run --with tiktoken python scripts/measure-token-cost.py`. CI
-  installs tiktoken with pip.
+- CI (`.github/workflows/ci.yml`) runs build, tests and the token-cost gate on pull
+  requests only. A direct push to `main` runs none of them, so first run `npm test` and
+  the gate (tiktoken comes from `uv`; system Python may lack it):
+  ```sh
+  D=$(mktemp -d) && node scripts/capture-tools-list.mjs $D/list.json &&
+  uv run --with tiktoken python scripts/measure-token-cost.py $D/list.json $D/report.json &&
+  node scripts/check-token-budget.js $D/report.json
+  ```
+- The two Claude workflows only invoke `anthropics/claude-code-action@v1` after
+  `npm ci`; they are not the gate.
+- Node 22 is the supported minimum (`engines` in `package.json`, matching README).
+  Development and all three Node workflows use Node 26, pinned in `.mise.toml` and the
+  workflow files. There is no `.nvmrc`.
 
 ## Conventions that differ from defaults
 
@@ -79,6 +77,13 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   stdio transport (`src/mcpTransport.ts:59-61`). Use `console.error()`. 26 calls already
   violate this in `googleDocsApiHelpers.ts` and `googleSlidesApiHelpers.ts` and the
   client tolerates them today; treat them as debt, not as the local style.
+- Adding, removing or regrouping a tool breaks hard-coded tool counts and name lists in
+  `ci.yml` and in `tools-list-order`, `tool-groups` and `mcp-transport` under `tests/`.
+  Update them in the same commit. Do not regenerate `scripts/tools-list-2026-09-14.json`:
+  CI checks its exact totals.
+- If tool descriptions push the total over the token cap, you may raise
+  `total_growth_pct` in `token-budget.json` without asking. Update the values pinned in
+  `tests/token-cost.test.js` too, and report the old and new cap.
 - Batch updates over 50 requests are split and executed sequentially, and document
   indices shift between batches (`executeBatchUpdate` in `googleDocsApiHelpers.ts`). Build
   requests against the document state that batch will actually see, not the original.
@@ -96,8 +101,8 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   clients through `getDocsClient()` and siblings. Startup and tool calls share one
   sign-in attempt (`startGoogleClientInitialization`) because the OAuth callback uses a
   fixed port.
-- After adding an OAuth scope, delete `token.json` and re-authenticate — the old token
-  lacks the new scope and fails confusingly.
+- After adding an OAuth scope, delete the token file (`TOKEN_PATH`, default `token.json`)
+  and re-authenticate — the old token lacks the new scope and fails confusingly.
 - Do not restructure `src/auth.ts` to hard-fail on a bad `GOOGLE_REFRESH_TOKEN`. It falls
   through to `token.json` only for the recoverable errors listed at `auth.ts:77-83`
   (`invalid_grant`, `invalid_client`, expired, revoked) and throws on anything else
@@ -126,5 +131,3 @@ in `docs/` — they are regenerated wholesale, not hand-edited.
   is whole-document on purpose.
 - Programmatically created comments land in "All Comments" but are not visibly anchored
   in the Docs UI.
-
-<!-- /bmad:context -->
