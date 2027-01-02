@@ -215,6 +215,18 @@ describe('plain-text files', () => {
   });
 });
 
+describe('deleteFile', () => {
+  it('only moves to trash, even when a caller asks for a permanent delete', async () => {
+    m.filesGet.mock.mockImplementation(async () => ({ data: { name: 'Old plan', mimeType: 'application/pdf' } }));
+    assert.deepStrictEqual(Object.keys(tools.get('deleteFile').parameters.shape), ['fileId']);
+    assert.equal(
+      await call('deleteFile', { fileId: 'f', skipTrash: true }),
+      'Moved file "Old plan" to trash. It can be restored from the trash.'
+    );
+    assert.deepStrictEqual(lastArg(m.filesUpdate), { fileId: 'f', requestBody: { trashed: true }, supportsAllDrives: true });
+  });
+});
+
 describe('triage_inbox', () => {
   it('summarises unread inbox mail inside the untrusted-data block and survives a failed read', async () => {
     m.messagesList.mock.mockImplementation(async () => ({ data: { messages: [{ id: '1' }, { id: '2' }] } }));
