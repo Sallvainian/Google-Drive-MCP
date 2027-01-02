@@ -2625,6 +2625,59 @@ export function buildTableCellStyleRequest(
   };
 }
 
+/** Fields needed to check a row/column range against a table, even one with merged cells. */
+export const TABLE_RANGE_BODY_FIELDS =
+  'body(content(startIndex,endIndex,table(rows,columns,tableRows(tableCells(startIndex)))))';
+
+export interface TableRangeArgs {
+  tableId: string;
+  rowStart: number;
+  rowEnd: number;
+  columnStart: number;
+  columnEnd: number;
+  tabId?: string;
+}
+
+/** Turns a table ID and inclusive row/column bounds into the API's TableRange. */
+export async function resolveTableRange(
+  docs: Docs,
+  documentId: string,
+  args: TableRangeArgs
+): Promise<docs_v1.Schema$TableRange> {
+  const { tableId, rowStart, rowEnd, columnStart, columnEnd, tabId } = args;
+  let doc: docs_v1.Schema$Document;
+  if (tabId) {
+    doc = { tabs: [await getDocumentTab(docs, documentId, tabId, `documentTab(${TABLE_RANGE_BODY_FIELDS})`)] };
+  } else {
+    const res = await docs.documents.get({
+      documentId,
+      suggestionsViewMode: SUGGESTIONS_VIEW_MODE,
+      fields: TABLE_RANGE_BODY_FIELDS,
+    });
+    doc = res.data;
+  }
+  const table = extractTableSnapshot(doc, tableId, tabId);
+  if (!table) throw new UserError(`Table "${tableId}" not found in document.`);
+  if (table.startIndex == null) {
+    throw new UserError(`Table "${tableId}" does not expose a valid table start index.`);
+  }
+  if (rowEnd >= table.rowCount) {
+    throw new UserError(`rowEnd ${rowEnd} exceeds table row count ${table.rowCount}.`);
+  }
+  if (columnEnd >= table.columnCount) {
+    throw new UserError(`columnEnd ${columnEnd} exceeds table column count ${table.columnCount}.`);
+  }
+  return {
+    tableCellLocation: {
+      tableStartLocation: buildTableStartLocation(table.startIndex, tabId),
+      rowIndex: rowStart,
+      columnIndex: columnStart,
+    },
+    rowSpan: rowEnd - rowStart + 1,
+    columnSpan: columnEnd - columnStart + 1,
+  };
+}
+
 export function buildTableBorder(
   color: docs_v1.Schema$RgbColor,
   widthPt: number,
@@ -2695,4 +2748,153 @@ export function buildPinTableHeaderRowsRequest(
       pinnedHeaderRowsCount,
     },
   };
+}
+
+// --- Comments ---
+
+/** Pins a comment to a text range. Comments are not edits, so this never runs in suggest mode. */
+export async function insertComment(
+  docs: Docs,
+  documentId: string,
+  args: { content: string; startIndex: number; endIndex: number; tabId?: string; assigneeEmailAddress?: string }
+): Promise<{ commentId: string; quote: string }> {
+  const { content, startIndex, endIndex, tabId, assigneeEmailAddress } = args;
+  if (tabId) await getDocumentTab(docs, documentId, tabId);
+  const response = await executeBatchUpdate(docs, documentId, [
+    {
+      insertComment: {
+        content,
+        range: { startIndex, endIndex, ...(tabId ? { tabId } : {}) },
+        ...(assigneeEmailAddress ? { assigneeEmailAddress } : {}),
+      },
+    },
+  ]);
+  const thread = response.replies?.[0]?.insertComment?.commentThread;
+  if (response.commentUpdateState !== 'ALL_SAVED' || !thread?.commentId) {
+    throw new UserError(
+      `Google did not confirm that the comment was saved (${response.commentUpdateState ?? 'no status returned'}). Check with listComments before trying again.`
+    );
+  }
+  return { commentId: thread.commentId, quote: thread.plainTextQuote ?? '' };
+}
+
+// --- Headers, footers and footnotes ---
+
+export const HEADER_FOOTER_FIELDS = 'documentStyle,suggestedDocumentStyleChanges,headers,footers';
+
+function describeSegment(content: docs_v1.Schema$StructuralElement[]): string {
+  const elements = content.flatMap((item) => item.paragraph?.elements ?? []);
+  const text = elements
+    .map((element) => (element.textRun ? markSuggestedText(element.textRun.content ?? '', element.textRun) : ''))
+    .join('')
+    .trim();
+  const others = elements.filter((element) => !element.textRun).length + content.filter((item) => item.table).length;
+  const shown = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  return `"${shown}"${others ? ` and ${others} item(s) that are not text, such as a picture, page number or table` : ''}`;
+}
+
+/** Adds the default header or footer, or edits the one the Doc already has. */
+export async function setHeaderOrFooter(
+  docs: Docs,
+  documentId: string,
+  args: { type: 'header' | 'footer'; text: string; mode?: 'replace' | 'append'; tabId?: string }
+): Promise<string> {
+  const { type, text, mode, tabId } = args;
+  const inTab = tabId ? { tabId } : {};
+  const source = tabId
+    ? (await getDocumentTab(docs, documentId, tabId, `documentTab(${HEADER_FOOTER_FIELDS})`)).documentTab!
+    : (await docs.documents.get({
+        documentId,
+        suggestionsViewMode: SUGGESTIONS_VIEW_MODE,
+        fields: HEADER_FOOTER_FIELDS,
+      })).data;
+
+  const idKey = type === 'header' ? 'defaultHeaderId' : 'defaultFooterId';
+  // A header that is still a pending suggestion counts too, or a second call would add another.
+  const segmentId =
+    source.documentStyle?.[idKey] ??
+    Object.values(source.suggestedDocumentStyleChanges ?? {})
+      .map((change) => change.documentStyle?.[idKey])
+      .find(Boolean);
+
+  const notes: string[] = [];
+  if (source.documentStyle?.useFirstPageHeaderFooter) {
+    notes.push(` The first page has its own ${type}, which was not changed.`);
+  }
+  if (source.documentStyle?.documentFormat?.documentMode === 'PAGELESS') {
+    notes.push(` This Doc is pageless, so the ${type} only shows after switching it to pages.`);
+  }
+  const note = notes.join('');
+
+  if (!segmentId) {
+    // The first section break of a tab (index 0) stands for the whole tab.
+    const request = { type: 'DEFAULT', ...(tabId ? { sectionBreakLocation: { index: 0, tabId } } : {}) };
+    const created = await executeBatchUpdate(docs, documentId, [
+      type === 'header' ? { createHeader: request } : { createFooter: request },
+    ]);
+    const reply = created.replies?.[0];
+    const newId = type === 'header' ? reply?.createHeader?.headerId : reply?.createFooter?.footerId;
+    await insertIntoNewSegment(docs, documentId, type, newId, text, tabId);
+    return `Added a ${type}.${note}`;
+  }
+
+  const content = (type === 'header' ? source.headers : source.footers)?.[segmentId]?.content ?? [];
+  // Segment indexes start at 0 and the last character is a newline that cannot be deleted.
+  const textEnd = (content.at(-1)?.endIndex ?? 1) - 1;
+  if (textEnd <= 0) {
+    await executeBatchUpdate(docs, documentId, [
+      { insertText: { endOfSegmentLocation: { segmentId, ...inTab }, text } },
+    ]);
+    return `Filled in the empty ${type}.${note}`;
+  }
+  const current = describeSegment(content);
+  if (!mode) {
+    throw new UserError(
+      `This Doc already has a ${type}: ${current}. Nothing was changed. Pass mode "replace" to remove that, or "append" to add a line below it.`
+    );
+  }
+  if (mode === 'append') {
+    await executeBatchUpdate(docs, documentId, [
+      { insertText: { endOfSegmentLocation: { segmentId, ...inTab }, text: `\n${text}` } },
+    ]);
+    return `Added a line to the ${type}.${note}`;
+  }
+  await executeBatchUpdate(docs, documentId, [
+    { deleteContentRange: { range: { startIndex: 0, endIndex: textEnd, segmentId, ...inTab } } },
+    { insertText: { location: { index: 0, segmentId, ...inTab }, text } },
+  ]);
+  return `Replaced the ${type}. It was: ${current}.${note}`;
+}
+
+/** Puts text in a segment made by an earlier batch; its ID only comes back in that batch's reply. */
+async function insertIntoNewSegment(
+  docs: Docs,
+  documentId: string,
+  kind: 'header' | 'footer' | 'footnote',
+  segmentId: string | null | undefined,
+  text: string,
+  tabId?: string
+): Promise<void> {
+  try {
+    if (!segmentId) throw new UserError(`Google returned no ID for the new ${kind}.`);
+    await executeBatchUpdate(docs, documentId, [
+      { insertText: { endOfSegmentLocation: { segmentId, ...(tabId ? { tabId } : {}) }, text } },
+    ]);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new UserError(`An empty ${kind} was added, but its text was not: ${reason}`);
+  }
+}
+
+export async function insertFootnote(
+  docs: Docs,
+  documentId: string,
+  args: { index: number; text: string; tabId?: string }
+): Promise<void> {
+  const { index, text, tabId } = args;
+  if (tabId) await getDocumentTab(docs, documentId, tabId);
+  const created = await executeBatchUpdate(docs, documentId, [
+    { createFootnote: { location: { index, ...(tabId ? { tabId } : {}) } } },
+  ]);
+  await insertIntoNewSegment(docs, documentId, 'footnote', created.replies?.[0]?.createFootnote?.footnoteId, text, tabId);
 }

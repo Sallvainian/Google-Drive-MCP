@@ -43,6 +43,7 @@ DownloadAttachmentParameter,
 BatchTrashParameter,
 SendEmailParameter,
 DraftEmailParameter,
+EmailSignatureParameter,
 LabelVisibilityParameter,
 } from './types.js';
 import * as GDocsHelpers from './googleDocsApiHelpers.js';
@@ -2214,6 +2215,61 @@ execute: async (args, { log }) => {
 }
 });
 
+const docTableRangeParameters = DocumentIdParameter.extend({
+  tableId: z.string().min(1).describe('From listDocumentTables.'),
+  rowStart: z.number().int().min(0),
+  rowEnd: z.number().int().min(0).describe('Inclusive.'),
+  columnStart: z.number().int().min(0),
+  columnEnd: z.number().int().min(0).describe('Inclusive.'),
+  tabId: z.string().min(1).optional(),
+})
+  .refine((data) => data.rowEnd >= data.rowStart, {
+    message: 'rowEnd must be greater than or equal to rowStart',
+    path: ['rowEnd'],
+  })
+  .refine((data) => data.columnEnd >= data.columnStart, {
+    message: 'columnEnd must be greater than or equal to columnStart',
+    path: ['columnEnd'],
+  });
+
+server.addTool({
+name: 'mergeDocTableCells',
+description: 'Merges a block of cells in a Docs table. Text from every cell is kept, joined in the first one.',
+parameters: docTableRangeParameters,
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`Merging cells in ${args.tableId} for doc ${args.documentId}`);
+  try {
+    const tableRange = await GDocsHelpers.resolveTableRange(docs, args.documentId, args);
+    await GDocsHelpers.executeBatchUpdate(docs, args.documentId, [{ mergeTableCells: { tableRange } }]);
+    return `Merged rows ${args.rowStart}-${args.rowEnd}, columns ${args.columnStart}-${args.columnEnd} of ${args.tableId}.`;
+  } catch (error: any) {
+    log.error(`Error merging table cells: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to merge table cells: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'unmergeDocTableCells',
+description: 'Splits merged cells in a Docs table back into single cells. The text stays in the first one.',
+parameters: docTableRangeParameters,
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`Unmerging cells in ${args.tableId} for doc ${args.documentId}`);
+  try {
+    const tableRange = await GDocsHelpers.resolveTableRange(docs, args.documentId, args);
+    await GDocsHelpers.executeBatchUpdate(docs, args.documentId, [{ unmergeTableCells: { tableRange } }]);
+    return `Unmerged any merged cells in rows ${args.rowStart}-${args.rowEnd}, columns ${args.columnStart}-${args.columnEnd} of ${args.tableId}.`;
+  } catch (error: any) {
+    log.error(`Error unmerging table cells: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to unmerge table cells: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
 server.addTool({
 name: 'insertPageBreak',
 description: 'Inserts a page break at the specified index.',
@@ -2317,6 +2373,50 @@ execute: async (args, { log }) => {
     log.error(`Error updating section style in doc ${args.documentId}: ${error.message || error}`);
     if (error instanceof UserError) throw error;
     throw new UserError(`Failed to update section style: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'setHeaderOrFooter',
+description: 'Sets the text of a Doc\'s default header or footer, creating it if needed.',
+parameters: DocumentIdParameter.extend({
+  type: z.enum(['header', 'footer']),
+  text: z.string().min(1),
+  mode: z.enum(['replace', 'append']).optional().describe('Required if it already has text. append adds a line below.'),
+  tabId: z.string().min(1).optional(),
+}),
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`Setting ${args.type} in doc ${args.documentId}${args.mode ? ` (${args.mode})` : ''}`);
+  try {
+    return await GDocsHelpers.setHeaderOrFooter(docs, args.documentId, args);
+  } catch (error: any) {
+    log.error(`Error setting ${args.type} in doc ${args.documentId}: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to set ${args.type}: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'insertFootnote',
+description: 'Inserts a numbered footnote mark at an index in a Doc\'s body text, with the note at the page bottom.',
+parameters: DocumentIdParameter.extend({
+  index: z.number().int().min(1).describe('Where the mark goes (1-based).'),
+  text: z.string().min(1).describe('The note.'),
+  tabId: z.string().min(1).optional(),
+}),
+execute: async (args, { log }) => {
+  const docs = await getDocsClient();
+  log.info(`Inserting footnote in doc ${args.documentId} at index ${args.index}`);
+  try {
+    await GDocsHelpers.insertFootnote(docs, args.documentId, args);
+    return `Inserted a footnote at index ${args.index}.`;
+  } catch (error: any) {
+    log.error(`Error inserting footnote in doc ${args.documentId}: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to insert footnote: ${error.message || 'Unknown error'}`);
   }
 }
 });
@@ -2555,11 +2655,13 @@ server.addTool({
 
 server.addTool({
   name: 'addComment',
-  description: 'Adds a comment anchored to a specific text range in the document. NOTE: Due to Google API limitations, comments created programmatically appear in the "All Comments" list but are not visibly anchored to text in the document UI (they show "original content deleted"). However, replies, resolve, and delete operations work on all comments including manually-created ones.',
+  description: 'Adds a comment pinned to an exact text range in a Doc.',
   parameters: DocumentIdParameter.extend({
     startIndex: z.number().int().min(1).describe('The starting index of the text range (inclusive, starts from 1).'),
     endIndex: z.number().int().min(1).describe('The ending index of the text range (exclusive).'),
-    commentText: z.string().min(1).describe('The content of the comment.'),
+    commentText: z.string().min(1).max(2048).describe('The content of the comment.'),
+    tabId: z.string().min(1).optional(),
+    assigneeEmailAddress: z.string().email().optional().describe('Assigns the comment to this person.'),
   }).refine(data => data.endIndex > data.startIndex, {
     message: 'endIndex must be greater than startIndex',
     path: ['endIndex'],
@@ -2568,63 +2670,20 @@ server.addTool({
     log.info(`Adding comment to range ${args.startIndex}-${args.endIndex} in doc ${args.documentId}`);
 
     try {
-      // First, get the text content that will be quoted
-      const docsClient = await getDocsClient();
-      const doc = await docsClient.documents.get({ documentId: args.documentId });
-
-      // Extract the quoted text from the document
-      let quotedText = '';
-      const content = doc.data.body?.content || [];
-
-      for (const element of content) {
-        if (element.paragraph) {
-          const elements = element.paragraph.elements || [];
-          for (const textElement of elements) {
-            if (textElement.textRun) {
-              const elementStart = textElement.startIndex || 0;
-              const elementEnd = textElement.endIndex || 0;
-
-              // Check if this element overlaps with our range
-              if (elementEnd > args.startIndex && elementStart < args.endIndex) {
-                const text = textElement.textRun.content || '';
-                const startOffset = Math.max(0, args.startIndex - elementStart);
-                const endOffset = Math.min(text.length, args.endIndex - elementStart);
-                quotedText += text.substring(startOffset, endOffset);
-              }
-            }
-          }
-        }
-      }
-
-      // Use Drive API v3 for comments
-      const drive = await getDriveClient();
-
-      const response = await drive.comments.create({
-        fileId: args.documentId,
-        fields: 'id,content,quotedFileContent,author,createdTime,resolved',
-        requestBody: {
-          content: args.commentText,
-          quotedFileContent: {
-            value: quotedText,
-            mimeType: 'text/html'
-          },
-          anchor: JSON.stringify({
-            r: args.documentId,
-            a: [{
-              txt: {
-                o: args.startIndex - 1,  // Drive API uses 0-based indexing
-                l: args.endIndex - args.startIndex,
-                ml: args.endIndex - args.startIndex
-              }
-            }]
-          })
-        }
+      const docs = await getDocsClient();
+      const { commentId, quote } = await GDocsHelpers.insertComment(docs, args.documentId, {
+        content: args.commentText,
+        startIndex: args.startIndex,
+        endIndex: args.endIndex,
+        tabId: args.tabId,
+        assigneeEmailAddress: args.assigneeEmailAddress,
       });
 
-      return `Comment added successfully. Comment ID: ${response.data.id}`;
+      return `Comment added successfully. Comment ID: ${commentId}${quote ? `\nPinned to: "${quote}"` : ''}`;
 
     } catch (error: any) {
       log.error(`Error adding comment: ${error.message || error}`);
+      if (error instanceof UserError) throw error;
       throw new UserError(`Failed to add comment: ${error.message || 'Unknown error'}`);
     }
   }
@@ -4005,7 +4064,11 @@ async function exportViaWebUrl(fileId: string, mimeType: string, exportFormat?: 
   } else {
     throw new UserError(`No web export URL for MIME type: ${mimeType}`);
   }
+  return fetchExport(url);
+}
 
+/** Downloads a Google export link, which needs the sign-in token. */
+async function fetchExport(url: string): Promise<Buffer> {
   const tokenResponse = await authClient!.getAccessToken();
   const accessToken = tokenResponse.token;
   if (!accessToken) throw new UserError('Failed to obtain access token for large file export.');
@@ -4194,6 +4257,57 @@ try {
 });
 
 server.addTool({
+name: 'listFileVersions',
+description: 'Lists older versions of a Drive file, newest first. Download one with downloadFileVersion.',
+parameters: z.object({
+  fileId: z.string(),
+  maxResults: z.number().int().min(1).max(1000).optional().default(50),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Listing versions of ${args.fileId}`);
+  try {
+    return JSON.stringify(await DriveHelpers.listFileVersions(drive, args.fileId, args.maxResults ?? 50), null, 2);
+  } catch (error: any) {
+    log.error(`Error listing file versions: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File not found. Check the file ID.');
+    if (error.code === 403) throw new UserError('Permission denied. Seeing older versions needs edit access to the file.');
+    throw new UserError(`Failed to list file versions: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'downloadFileVersion',
+description: 'Saves one older version of a Drive file to a local folder. The file in Drive does not change.',
+parameters: z.object({
+  fileId: z.string(),
+  versionId: z.string().describe('From listFileVersions.'),
+  savePath: z.string().describe('Absolute path of an existing local folder.'),
+  filename: z.string().optional().describe('Defaults to the file name plus the version date.'),
+  overwrite: z.boolean().optional().default(false),
+  exportFormat: z.enum(['pdf', 'docx', 'xlsx', 'csv', 'pptx', 'txt']).optional()
+    .describe('Google files only. Defaults to docx, xlsx or pptx.'),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Downloading version ${args.versionId} of ${args.fileId} to ${args.savePath}`);
+  try {
+    return await DriveHelpers.downloadFileVersion(drive, args, fetchExport);
+  } catch (error: any) {
+    log.error(`Error downloading file version: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File or version not found. Check both IDs.');
+    if (error.code === 403) throw new UserError('Permission denied. Older versions need edit access to the file.');
+    if (error.code === 'ENOSPC') throw new UserError('No space left on device. Free up disk space and try again.');
+    if (error.code === 'EACCES') throw new UserError(`Permission denied writing to: ${args.savePath}. Check directory permissions.`);
+    throw new UserError(`Failed to download file version: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
 name: 'exportDocToPdf',
 description: 'Saves a Google Doc as a PDF in Drive. A PDF of the same name in the folder is updated in place, keeping its link.',
 parameters: z.object({
@@ -4284,6 +4398,34 @@ execute: async (args, { log }) => {
     if (error instanceof UserError) throw error;
     if (error.code === 404) throw new UserError('File not found. Check the file ID.');
     throw new UserError(`Failed to update file: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+// --- PDF and Word Text ---
+
+server.addTool({
+name: 'readPdfOrDocx',
+description: 'Reads the text of a PDF or Word (.docx) file in Drive without saving it. Up to 20 MB; scanned pages have no text.',
+parameters: z.object({
+  fileId: z.string(),
+  maxLength: z.number().int().min(1).optional().default(100000),
+}),
+execute: async (args, { log }) => {
+  const drive = await getDriveClient();
+  log.info(`Reading text of ${args.fileId}`);
+  try {
+    const { name, text, problem } = await DriveHelpers.readPdfOrDocx(drive, args.fileId);
+    if (problem) return problem;
+    const limit = args.maxLength ?? 100000;
+    const note = text.length > limit ? `\n\n[Truncated: ${limit} of ${text.length} characters shown.]` : '';
+    return `${name} (${text.length} characters):\n${GmailHelpers.wrapUntrustedContent(text.slice(0, limit))}${note}`;
+  } catch (error: any) {
+    log.error(`Error reading file text: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError('File not found. Check the file ID.');
+    if (error.code === 403) throw new UserError('Permission denied. Make sure you can download this file.');
+    throw new UserError(`Failed to read file text: ${error.message || 'Unknown error'}`);
   }
 }
 });
@@ -4974,6 +5116,110 @@ execute: async (args, { log }) => {
     log.error(`Error deleting rows: ${error.message || error}`);
     if (error instanceof UserError) throw error;
     throw new UserError(`Failed to delete rows: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'sortRange',
+description: 'Sorts rows in a spreadsheet range. Only cells in the range move, so include every column of the table and leave out the header row.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  range: z.string().describe('A1 notation, e.g. "Sheet1!A2:D50".'),
+  sortBy: z.array(z.object({
+    column: z.string().regex(/^[A-Za-z]{1,3}$/).describe('Column letter.'),
+    descending: z.boolean().optional(),
+  })).min(1).describe('Later entries break ties.'),
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  log.info(`Sorting ${args.range} in ${args.spreadsheetId}`);
+  try {
+    await SheetsHelpers.sortRange(sheets, args.spreadsheetId, args.range, args.sortBy);
+    const order = args.sortBy.map(({ column, descending }) => `${column.toUpperCase()} ${descending ? 'descending' : 'ascending'}`);
+    return `Sorted ${args.range} by ${order.join(', then ')}.`;
+  } catch (error: any) {
+    log.error(`Error sorting range: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to sort range: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'findReplace',
+description: 'Finds and replaces text in a spreadsheet, immediately. Pass exactly one of range, sheetName or allSheets.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  find: z.string().min(1),
+  replacement: z.string(),
+  range: z.string().optional().describe('A1 notation.'),
+  sheetName: z.string().optional(),
+  allSheets: z.boolean().optional(),
+  matchCase: z.boolean().optional(),
+  matchEntireCell: z.boolean().optional(),
+  searchByRegex: z.boolean().optional(),
+  includeFormulas: z.boolean().optional().describe('Also change text inside formulas.'),
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  log.info(`Find and replace in ${args.spreadsheetId}`);
+  try {
+    const { spreadsheetId, ...options } = args;
+    const result = await SheetsHelpers.findReplace(sheets, spreadsheetId, options);
+    if (!result.occurrencesChanged) return `No matches for "${args.find}". Nothing was changed.`;
+    return `Replaced ${result.occurrencesChanged} occurrence(s) in ${(result.valuesChanged ?? 0) + (result.formulasChanged ?? 0)} cell(s) on ${result.sheetsChanged ?? 0} sheet(s).`;
+  } catch (error: any) {
+    log.error(`Error in find and replace: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to find and replace: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'mergeCells',
+description: 'Merges spreadsheet cells. Only one value survives, normally the top-left, so it refuses if others could be lost.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  range: z.string().describe('A1 notation, e.g. "Sheet1!A1:D1".'),
+  mergeType: z.enum(['MERGE_ALL', 'MERGE_ROWS', 'MERGE_COLUMNS']).optional().default('MERGE_ALL')
+    .describe('One block, or one merge per row or column.'),
+  allowDataLoss: z.boolean().optional().default(false).describe('true only if the user agrees to lose the other values.'),
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  log.info(`Merging ${args.range} in ${args.spreadsheetId}`);
+  try {
+    const lost = await SheetsHelpers.mergeCells(
+      sheets, args.spreadsheetId, args.range, args.mergeType ?? 'MERGE_ALL', args.allowDataLoss === true
+    );
+    return `Merged ${args.range}.${lost.length ? ` Only one value is kept, so check the result: up to ${lost.length} cell(s) lost their contents.` : ''}`;
+  } catch (error: any) {
+    log.error(`Error merging cells: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to merge cells: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'unmergeCells',
+description: 'Splits all merged cells in a spreadsheet range. The range must cover each merge fully.',
+parameters: z.object({
+  spreadsheetId: z.string().describe('The spreadsheet ID.'),
+  range: z.string().describe('A1 notation.'),
+}),
+execute: async (args, { log }) => {
+  const sheets = await getSheetsClient();
+  log.info(`Unmerging ${args.range} in ${args.spreadsheetId}`);
+  try {
+    await SheetsHelpers.unmergeCells(sheets, args.spreadsheetId, args.range);
+    return `Unmerged any merged cells in ${args.range}.`;
+  } catch (error: any) {
+    log.error(`Error unmerging cells: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to unmerge cells: ${error.message || 'Unknown error'}`);
   }
 }
 });
@@ -6977,6 +7223,31 @@ server.addTool({
   }
 });
 
+server.addTool({
+  name: 'getSlideThumbnail',
+  description: 'Saves a PNG picture of a slide to a local folder and returns its path.',
+  parameters: z.object({
+    presentationId: z.string(),
+    pageObjectId: z.string().describe('The slide.'),
+    savePath: z.string().describe('Absolute path of an existing local folder.'),
+    filename: z.string().optional(),
+    overwrite: z.boolean().optional().default(false),
+    size: z.enum(['SMALL', 'MEDIUM', 'LARGE']).optional().default('LARGE').describe('200, 800 or 1600 pixels wide.'),
+  }),
+  execute: async (args, { log }) => {
+    const slides = await getSlidesClient();
+    log.info(`Saving picture of slide ${args.pageObjectId} to ${args.savePath}`);
+
+    try {
+      return JSON.stringify(await SlidesHelpers.saveSlideThumbnail(slides, args), null, 2);
+    } catch (error: any) {
+      log.error(`Error saving slide picture: ${error.message}`);
+      if (error instanceof UserError) throw error;
+      throw new UserError(`Failed to save slide picture: ${error.message}`);
+    }
+  }
+});
+
 // --- Create Tools ---
 
 server.addTool({
@@ -7334,6 +7605,104 @@ server.addTool({
 });
 
 server.addTool({
+  name: 'addVideo',
+  description: 'Adds a YouTube or Google Drive video to a slide.',
+  parameters: z.object({
+    presentationId: z.string(),
+    pageObjectId: z.string().describe('The slide.'),
+    video: z.string().min(1).describe('Link or ID.'),
+    x: z.number().min(0).describe('X position in points.'),
+    y: z.number().min(0).describe('Y position in points.'),
+    width: z.number().positive().describe('Width in points.'),
+    height: z.number().positive().describe('Height in points.'),
+  }),
+  execute: async (args, { log }) => {
+    const slides = await getSlidesClient();
+    log.info(`Adding video to slide ${args.pageObjectId}`);
+
+    try {
+      const videoId = SlidesHelpers.generateObjectId('video');
+      const video = SlidesHelpers.parseVideoSource(args.video);
+      const request = SlidesHelpers.buildCreateVideoRequest(
+        args.pageObjectId,
+        video,
+        args.x,
+        args.y,
+        args.width,
+        args.height,
+        videoId
+      );
+
+      await SlidesHelpers.executeBatchUpdate(slides, args.presentationId, [request]);
+
+      return JSON.stringify({
+        success: true,
+        objectId: videoId,
+        video,
+        position: { x: args.x, y: args.y, unit: 'points' },
+        size: { width: args.width, height: args.height, unit: 'points' },
+      }, null, 2);
+    } catch (error: any) {
+      log.error(`Error adding video: ${error.message}`);
+      if (error instanceof UserError) throw error;
+      throw new UserError(`Failed to add video: ${error.message}`);
+    }
+  }
+});
+
+server.addTool({
+  name: 'addSheetsChart',
+  description: 'Adds a chart from a Google Sheet to a slide.',
+  parameters: z.object({
+    presentationId: z.string(),
+    pageObjectId: z.string().describe('The slide.'),
+    spreadsheetId: z.string(),
+    chartId: z.number().int().optional().describe('Only needed if the spreadsheet has several charts.'),
+    linked: z.boolean().optional().default(false).describe('Keeps it updatable, but shows viewers a link to the spreadsheet.'),
+    x: z.number().min(0).describe('X position in points.'),
+    y: z.number().min(0).describe('Y position in points.'),
+    width: z.number().positive().describe('Width in points.'),
+    height: z.number().positive().describe('Height in points.'),
+  }),
+  execute: async (args, { log }) => {
+    const slides = await getSlidesClient();
+    const sheets = await getSheetsClient();
+    log.info(`Adding chart from ${args.spreadsheetId} to slide ${args.pageObjectId}`);
+
+    try {
+      const chartId = await SheetsHelpers.resolveChartId(sheets, args.spreadsheetId, args.chartId);
+      const objectId = SlidesHelpers.generateObjectId('chart');
+      const request = SlidesHelpers.buildCreateSheetsChartRequest(
+        args.pageObjectId,
+        args.spreadsheetId,
+        chartId,
+        args.linked === true,
+        args.x,
+        args.y,
+        args.width,
+        args.height,
+        objectId
+      );
+
+      await SlidesHelpers.executeBatchUpdate(slides, args.presentationId, [request]);
+
+      return JSON.stringify({
+        success: true,
+        objectId,
+        chartId,
+        linked: args.linked === true,
+        position: { x: args.x, y: args.y, unit: 'points' },
+        size: { width: args.width, height: args.height, unit: 'points' },
+      }, null, 2);
+    } catch (error: any) {
+      log.error(`Error adding chart: ${error.message}`);
+      if (error instanceof UserError) throw error;
+      throw new UserError(`Failed to add chart: ${error.message}`);
+    }
+  }
+});
+
+server.addTool({
   name: 'editSlideTableCell',
   description: 'Edits the text content and optional styling of a specific cell in a Slides table. Replaces all existing cell text with the new text.',
   parameters: z.object({
@@ -7671,14 +8040,17 @@ server.addTool({
     log.info(`Sending email to: ${args.to.join(', ')}`);
 
     try {
+      const { content, signature } = await GmailHelpers.withSignature(gmail, args.includeSignature, {
+        body: args.body,
+        htmlBody: args.htmlBody,
+        mimeType: args.mimeType,
+      });
       const rawEmail = await GmailHelpers.createEmailWithAttachments({
         to: args.to,
         cc: args.cc,
         bcc: args.bcc,
         subject: args.subject,
-        body: args.body,
-        htmlBody: args.htmlBody,
-        mimeType: args.mimeType,
+        ...content,
         attachments: args.attachments,
         inReplyTo: args.inReplyTo,
       });
@@ -7692,6 +8064,7 @@ server.addTool({
         to: args.to,
         subject: args.subject,
         attachmentsCount: args.attachments?.length || 0,
+        signature,
       }, null, 2);
     } catch (error: any) {
       log.error(`Error sending email: ${error.message}`);
@@ -7711,14 +8084,17 @@ server.addTool({
     log.info(`Creating draft for: ${args.to.join(', ')}`);
 
     try {
+      const { content, signature } = await GmailHelpers.withSignature(gmail, args.includeSignature, {
+        body: args.body,
+        htmlBody: args.htmlBody,
+        mimeType: args.mimeType,
+      });
       const rawEmail = await GmailHelpers.createEmailWithAttachments({
         to: args.to,
         cc: args.cc,
         bcc: args.bcc,
         subject: args.subject,
-        body: args.body,
-        htmlBody: args.htmlBody,
-        mimeType: args.mimeType,
+        ...content,
         attachments: args.attachments,
         inReplyTo: args.inReplyTo,
       });
@@ -7731,6 +8107,7 @@ server.addTool({
         messageId: draft.message?.id,
         to: args.to,
         subject: args.subject,
+        signature,
       }, null, 2);
     } catch (error: any) {
       log.error(`Error creating draft: ${error.message}`);
@@ -8332,7 +8709,7 @@ server.addTool({
     bcc: z.array(z.string().email()).optional().describe('BCC recipients.'),
     attachments: z.array(z.string()).optional().describe('File paths to attach.'),
     replyAll: z.boolean().optional().default(false).describe('Reply to all recipients.'),
-  }),
+  }).merge(EmailSignatureParameter),
   execute: async (args, { log }) => {
     const gmail = await getGmailClient();
     log.info(`Replying to message: ${args.messageId}`);
@@ -8350,14 +8727,17 @@ server.addTool({
 
       const messageId = headers['message-id'];
 
+      const { content, signature } = await GmailHelpers.withSignature(gmail, args.includeSignature, {
+        body: args.body,
+        htmlBody: args.htmlBody,
+        mimeType: args.mimeType,
+      });
       const rawEmail = await GmailHelpers.createEmailWithAttachments({
         to,
         cc: args.cc,
         bcc: args.bcc,
         subject,
-        body: args.body,
-        htmlBody: args.htmlBody,
-        mimeType: args.mimeType,
+        ...content,
         attachments: args.attachments,
         inReplyTo: messageId,
       });
@@ -8371,6 +8751,7 @@ server.addTool({
         inReplyTo: args.messageId,
         to: to,
         subject: subject,
+        signature,
       }, null, 2);
     } catch (error: any) {
       log.error(`Error replying to email: ${error.message}`);
@@ -8390,7 +8771,7 @@ server.addTool({
     additionalMessage: z.string().optional().describe('Additional message to include with the forward.'),
     cc: z.array(z.string().email()).optional().describe('CC recipients.'),
     bcc: z.array(z.string().email()).optional().describe('BCC recipients.'),
-  }),
+  }).merge(EmailSignatureParameter),
   execute: async (args, { log }) => {
     const gmail = await getGmailClient();
     log.info(`Forwarding message ${args.messageId} to: ${args.to.join(', ')}`);
@@ -8404,21 +8785,25 @@ server.addTool({
         ? formatted.subject
         : `Fwd: ${formatted.subject}`;
 
-      let body = args.additionalMessage ? `${args.additionalMessage}\n\n` : '';
-      body += `---------- Forwarded message ---------\n`;
+      let body = `---------- Forwarded message ---------\n`;
       body += `From: ${formatted.from}\n`;
       body += `Date: ${formatted.date}\n`;
       body += `Subject: ${formatted.subject}\n`;
       body += `To: ${formatted.to}\n\n`;
       body += formatted.body;
 
+      const { content, signature } = await GmailHelpers.withSignature(
+        gmail,
+        args.includeSignature,
+        { body: args.additionalMessage ?? '', mimeType: 'text/plain' },
+        body
+      );
       const rawEmail = GmailHelpers.createSimpleEmail({
         to: args.to,
         cc: args.cc,
         bcc: args.bcc,
         subject,
-        body,
-        mimeType: 'text/plain',
+        ...content,
       });
 
       const message = await GmailHelpers.sendEmail(gmail, rawEmail);
@@ -8430,6 +8815,7 @@ server.addTool({
         forwardedFrom: args.messageId,
         to: args.to,
         subject: subject,
+        signature,
       }, null, 2);
     } catch (error: any) {
       log.error(`Error forwarding email: ${error.message}`);
@@ -8675,17 +9061,17 @@ server.addTool({
 // --- update_draft ---
 server.addTool({
   name: 'update_draft',
-  description: 'Replaces a draft\'s recipients, subject and body. It stays in its conversation and keeps its attachments.',
+  description: 'Changes the parts of a draft you pass and keeps the rest, including its conversation and attachments. A new body replaces all the text; if the draft has an HTML version, it is rebuilt from body unless you pass htmlBody too.',
   parameters: z.object({
     draftId: z.string().describe('ID of the draft to update.'),
-    to: z.array(z.string().email()).describe('List of recipient email addresses.'),
-    subject: z.string().describe('Email subject.'),
-    body: z.string().describe('Email body content.'),
-    htmlBody: z.string().optional().describe('HTML version of the email body.'),
-    mimeType: z.enum(['text/plain', 'text/html', 'multipart/alternative']).optional().default('text/plain')
-      .describe('Content type of the email.'),
-    cc: z.array(z.string().email()).optional().describe('CC recipients.'),
-    bcc: z.array(z.string().email()).optional().describe('BCC recipients.'),
+    to: z.array(z.string().email()).optional(),
+    cc: z.array(z.string().email()).optional().describe('[] removes all.'),
+    bcc: z.array(z.string().email()).optional().describe('[] removes all.'),
+    subject: z.string().optional(),
+    body: z.string().optional(),
+    htmlBody: z.string().optional(),
+    mimeType: z.enum(['text/plain', 'text/html', 'multipart/alternative']).optional()
+      .describe('text/html if body is HTML.'),
     attachments: z.array(z.string()).optional().describe('File paths to add.'),
     keepAttachments: z.boolean().optional().default(true).describe('Keep files already attached.'),
   }),
@@ -8694,31 +9080,17 @@ server.addTool({
     log.info(`Updating draft: ${args.draftId}`);
 
     try {
-      // drafts.update replaces the whole message, so carry over the conversation and files.
-      const current = await GmailHelpers.readDraftForUpdate(gmail, args.draftId, args.keepAttachments !== false);
-      const rawEmail = await GmailHelpers.createEmailWithAttachments({
-        to: args.to,
-        cc: args.cc,
-        bcc: args.bcc,
-        subject: args.subject,
-        body: args.body,
-        htmlBody: args.htmlBody,
-        mimeType: args.mimeType,
-        attachments: args.attachments,
-        existingAttachments: current.attachments,
-        inReplyTo: current.inReplyTo,
-        references: current.references,
-      });
-
-      const draft = await GmailHelpers.updateDraft(gmail, args.draftId, rawEmail, current.threadId);
+      const { draftId, ...changes } = args;
+      const { draft, attachmentsCount, inlineImagesRemoved, bodyNote } = await GmailHelpers.editDraft(gmail, draftId, changes);
 
       return JSON.stringify({
         success: true,
         draftId: draft.id,
         messageId: draft.message?.id,
         threadId: draft.message?.threadId,
-        attachmentsCount: current.attachments.length + (args.attachments?.length || 0),
-        ...(current.droppedInlineImages.length ? { inlineImagesRemoved: current.droppedInlineImages } : {}),
+        attachmentsCount,
+        bodyNote,
+        ...(inlineImagesRemoved.length ? { inlineImagesRemoved } : {}),
       }, null, 2);
     } catch (error: any) {
       log.error(`Error updating draft: ${error.message}`);

@@ -2,7 +2,7 @@
 import { gmail_v1 } from 'googleapis';
 import { UserError } from 'fastmcp';
 import * as fs from 'fs/promises';
-import { existsSync, lstatSync } from 'fs';
+import { existsSync, lstatSync, statSync } from 'fs';
 import * as path from 'path';
 
 type Gmail = gmail_v1.Gmail;
@@ -98,7 +98,6 @@ function assertSafeHeaderFields(options: {
   bcc?: string[];
   subject: string;
   inReplyTo?: string;
-  references?: string;
 }): void {
   for (const value of options.to) {
     assertNoCrlf(value);
@@ -116,9 +115,6 @@ function assertSafeHeaderFields(options: {
   assertNoCrlf(options.subject);
   if (options.inReplyTo) {
     assertNoCrlf(options.inReplyTo);
-  }
-  if (options.references) {
-    assertNoCrlf(options.references);
   }
 }
 
@@ -204,12 +200,11 @@ export function createSimpleEmail(options: {
   htmlBody?: string;
   mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
   inReplyTo?: string;
-  references?: string;
   threadId?: string;
 }): string {
-  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', inReplyTo, references } = options;
+  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', inReplyTo } = options;
 
-  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo, references });
+  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo });
 
   const boundary = `boundary_${Date.now()}_${Math.random().toString(36).substring(7)}`;
   const headers: string[] = [];
@@ -227,7 +222,7 @@ export function createSimpleEmail(options: {
 
   if (inReplyTo) {
     headers.push(`In-Reply-To: ${inReplyTo}`);
-    headers.push(`References: ${references || inReplyTo}`);
+    headers.push(`References: ${inReplyTo}`);
   }
 
   // Handle different MIME types
@@ -256,23 +251,38 @@ export function createSimpleEmail(options: {
 }
 
 // --- Email Creation with Attachments ---
-export interface AttachmentContent {
-  filename: string;
-  mimeType: string;
-  content: Buffer;
+/** One part of an email: its headers and its body. */
+interface MimePart {
+  /** One entry per header; folded lines stay folded. */
+  headers: string[];
+  body: string;
+  /** Filled in for multipart parts only. */
+  parts: MimePart[];
 }
 
-function pushAttachmentPart(parts: string[], boundary: string, fileName: string, mimeType: string, content: Buffer): void {
-  const name = encodeEmailHeader(fileName);
-  parts.push('');
-  parts.push(`--${boundary}`);
-  parts.push(`Content-Type: ${mimeType.replace(/[\r\n]/g, '')}; name="${name}"`);
-  parts.push('Content-Transfer-Encoding: base64');
-  parts.push(`Content-Disposition: attachment; filename="${name}"`);
-  parts.push('');
+function base64Lines(content: Buffer): string {
   // Split base64 into 76-character lines per RFC 2045
-  const lines = content.toString('base64').match(/.{1,76}/g) || [];
-  parts.push(lines.join('\r\n'));
+  return (content.toString('base64').match(/.{1,76}/g) || []).join('\r\n');
+}
+
+async function readAttachmentPart(filePath: string): Promise<MimePart> {
+  try {
+    const content = await fs.readFile(filePath);
+    const fileName = path.basename(filePath);
+    const name = encodeEmailHeader(fileName);
+    return {
+      headers: [
+        `Content-Type: ${getMimeType(fileName)}; name="${name}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-Disposition: attachment; filename="${name}"`,
+      ],
+      body: base64Lines(content),
+      parts: [],
+    };
+  } catch (error: any) {
+    if (error instanceof UserError) throw error;
+    throw new UserError(`Failed to read attachment "${filePath}": ${error.message}`);
+  }
 }
 
 export async function createEmailWithAttachments(options: {
@@ -284,18 +294,16 @@ export async function createEmailWithAttachments(options: {
   htmlBody?: string;
   mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
   attachments?: string[];
-  existingAttachments?: AttachmentContent[];
   inReplyTo?: string;
-  references?: string;
 }): Promise<string> {
-  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', attachments = [], existingAttachments = [], inReplyTo, references } = options;
+  const { to, cc, bcc, subject, body, htmlBody, mimeType = 'text/plain', attachments = [], inReplyTo } = options;
 
   // If no attachments, use simple email creation
-  if (attachments.length === 0 && existingAttachments.length === 0) {
+  if (attachments.length === 0) {
     return createSimpleEmail(options);
   }
 
-  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo, references });
+  assertSafeHeaderFields({ to, cc, bcc, subject, inReplyTo });
 
   const boundary = `boundary_${Date.now()}_${Math.random().toString(36).substring(7)}`;
   const altBoundary = `alt_${boundary}`;
@@ -315,7 +323,7 @@ export async function createEmailWithAttachments(options: {
 
   if (inReplyTo) {
     headers.push(`In-Reply-To: ${inReplyTo}`);
-    headers.push(`References: ${references || inReplyTo}`);
+    headers.push(`References: ${inReplyTo}`);
   }
 
   const parts: string[] = [''];
@@ -344,18 +352,9 @@ export async function createEmailWithAttachments(options: {
   }
 
   // Add attachments
-  for (const { filename, mimeType: type, content } of existingAttachments) {
-    pushAttachmentPart(parts, boundary, filename, type, content);
-  }
   for (const filePath of attachments) {
-    try {
-      const fileContent = await fs.readFile(filePath);
-      const fileName = path.basename(filePath);
-      pushAttachmentPart(parts, boundary, fileName, getMimeType(fileName), fileContent);
-    } catch (error: any) {
-      if (error instanceof UserError) throw error;
-      throw new UserError(`Failed to read attachment "${filePath}": ${error.message}`);
-    }
+    const attachment = await readAttachmentPart(filePath);
+    parts.push('', `--${boundary}`, ...attachment.headers, '', attachment.body);
   }
 
   parts.push('');
@@ -510,6 +509,71 @@ export function htmlToText(html: string): string {
   text = text.replace(/\n{3,}/g, '\n\n');
 
   return text.trim();
+}
+
+/** The reverse of htmlToText, for emails that need a plain and an HTML version. */
+function textToHtml(text: string): string {
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/ {2}/g, ' &nbsp;')
+    .replace(/\r?\n/g, '<br>\r\n');
+  return `<div>${escaped}</div>`;
+}
+
+// --- Signature ---
+export interface EmailContent {
+  body: string;
+  htmlBody?: string;
+  mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
+}
+
+/**
+ * Adds the default sender's Gmail signature when asked. `below` is plain text that goes
+ * under the signature, such as a forwarded message.
+ */
+export async function withSignature(
+  gmail: Gmail,
+  includeSignature: boolean | undefined,
+  content: EmailContent,
+  below = ''
+): Promise<{ content: EmailContent; signature?: string }> {
+  const joinText = (...blocks: string[]) => blocks.filter(Boolean).join('\n\n');
+  const plain = { ...content, body: joinText(content.body, below) };
+  if (!includeSignature) return { content: below ? plain : content };
+
+  let sender: gmail_v1.Schema$SendAs | undefined;
+  try {
+    const response = await gmail.users.settings.sendAs.list({ userId: 'me' });
+    const senders = response.data.sendAs ?? [];
+    sender = senders.find((entry) => entry.isDefault) ?? senders.find((entry) => entry.isPrimary);
+  } catch (error: any) {
+    throw new UserError(`Could not read the Gmail signature, so the email was not created: ${error.message}`);
+  }
+  const html = sender?.signature ?? '';
+  const text = htmlToText(html);
+  if (!text && !/<img\b/i.test(html)) {
+    const address = sender?.sendAsEmail ? ` for ${sender.sendAsEmail}` : '';
+    return { content: below ? plain : content, signature: `No Gmail signature is set${address}, so none was added.` };
+  }
+
+  const htmlBlock = `<div><br>-- <br></div><div class="gmail_signature" data-smartmail="gmail_signature">${html}</div>`;
+  const addBlock = (page: string) => {
+    const end = page.search(/<\/body\s*>/i);
+    return end < 0 ? page + htmlBlock : page.slice(0, end) + htmlBlock + page.slice(end);
+  };
+  if (content.mimeType === 'text/html') {
+    return { content: { ...content, body: addBlock(content.body) }, signature: 'added' };
+  }
+  return {
+    content: {
+      body: joinText(content.body, text && `-- \n${text}`, below),
+      htmlBody: addBlock(content.htmlBody ?? textToHtml(content.body)) + (below && `<br>${textToHtml(below)}`),
+      mimeType: 'multipart/alternative',
+    },
+    signature: 'added',
+  };
 }
 
 // --- Extract Attachment Info ---
@@ -884,6 +948,16 @@ export function assertDestinationNotSymlink(fullPath: string): void {
   }
 }
 
+export function assertDownloadDirectory(saveDir: string): void {
+  const stats = statSync(saveDir, { throwIfNoEntry: false });
+  if (!stats) {
+    throw new UserError(`Directory not found: ${saveDir}. Please create the directory first.`);
+  }
+  if (!stats.isDirectory()) {
+    throw new UserError(`savePath must be a directory, not a file: ${saveDir}`);
+  }
+}
+
 export function resolveSafeDownloadPath(saveDir: string, filename: string, overwrite?: boolean): string {
   const resolvedDir = path.resolve(saveDir);
   const base = path.basename(filename);
@@ -978,12 +1052,12 @@ export async function listDrafts(gmail: Gmail, options: {
   }
 }
 
-export async function getDraft(gmail: Gmail, draftId: string): Promise<gmail_v1.Schema$Draft> {
+export async function getDraft(gmail: Gmail, draftId: string, format: 'full' | 'raw' = 'full'): Promise<gmail_v1.Schema$Draft> {
   try {
     const response = await gmail.users.drafts.get({
       userId: 'me',
       id: draftId,
-      format: 'full',
+      format,
     });
     return response.data;
   } catch (error: any) {
@@ -994,75 +1068,183 @@ export async function getDraft(gmail: Gmail, draftId: string): Promise<gmail_v1.
   }
 }
 
-/** What an updated draft must carry over, because drafts.update replaces the whole message. */
-export interface DraftCarryOver {
-  threadId?: string;
-  inReplyTo?: string;
-  references?: string;
-  attachments: AttachmentContent[];
-  /** Pictures placed inside the old body; the new body does not refer to them. */
-  droppedInlineImages: string[];
+// --- Partial Draft Updates ---
+// drafts.update replaces the whole message, so the current one is read as raw MIME and only
+// the requested parts change. It is held as latin1 text, which keeps every other byte as it was.
+
+function mimeHeader(part: MimePart, name: string): string {
+  const prefix = `${name.toLowerCase()}:`;
+  const header = part.headers.find((line) => line.toLowerCase().startsWith(prefix)) ?? '';
+  return header.slice(prefix.length).replace(/\r?\n[ \t]+/g, ' ').trim();
 }
 
-export async function readDraftForUpdate(gmail: Gmail, draftId: string, keepAttachments: boolean): Promise<DraftCarryOver> {
-  const draft = await getDraft(gmail, draftId);
-  const message = draft.message;
-  if (!message?.id) throw new UserError(`Could not read draft ${draftId}; it was not changed.`);
-  const headers = parseEmailHeaders(message.payload?.headers || []);
-  const result: DraftCarryOver = {
-    threadId: message.threadId || undefined,
-    inReplyTo: headers['in-reply-to'],
-    references: headers['references']?.replace(/\s+/g, ' ').trim(),
-    attachments: [],
-    droppedInlineImages: [],
-  };
-  if (!keepAttachments) return result;
+function mimeBoundary(part: MimePart): string | undefined {
+  const match = mimeHeader(part, 'Content-Type').match(/^multipart\/.*?\bboundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i);
+  return match?.[1] ?? match?.[2];
+}
 
-  const files: gmail_v1.Schema$MessagePart[] = [];
-  const visit = (part?: gmail_v1.Schema$MessagePart) => {
-    if (!part) return;
-    if (part.filename && (part.body?.attachmentId || part.body?.data)) {
-      const disposition = parseEmailHeaders(part.headers || [])['content-disposition'] || '';
-      if (/^\s*inline/i.test(disposition)) result.droppedInlineImages.push(part.filename);
-      else files.push(part);
-    }
-    part.parts?.forEach(visit);
+function parseMime(raw: string): MimePart {
+  const blankLine = /^\r?\n/.exec(raw) ?? /\r?\n\r?\n/.exec(raw);
+  const head = blankLine ? raw.slice(0, blankLine.index) : raw;
+  const part: MimePart = {
+    headers: head ? head.split(/\r?\n(?![ \t])/) : [],
+    body: blankLine ? raw.slice(blankLine.index + blankLine[0].length) : '',
+    parts: [],
   };
-  visit(message.payload);
+  if (!/^multipart\//i.test(mimeHeader(part, 'Content-Type'))) return part;
 
-  for (const part of files) {
-    let data = part.body?.data;
-    if (!data) {
-      try {
-        const res = await gmail.users.messages.attachments.get({
-          userId: 'me',
-          messageId: message.id,
-          id: part.body!.attachmentId!,
-        });
-        data = res.data.data;
-      } catch (error: any) {
-        throw new UserError(`Could not read the attachment "${part.filename}", so the draft was not changed: ${error.message}`);
-      }
-      if (!data) throw new UserError(`The attachment "${part.filename}" came back empty, so the draft was not changed.`);
-    }
-    result.attachments.push({
-      filename: part.filename!.replace(/[\r\n"]/g, '_'),
-      mimeType: part.mimeType || 'application/octet-stream',
-      content: Buffer.from(data, 'base64url'),
-    });
+  const boundary = mimeBoundary(part);
+  const pattern = boundary?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Text before the first boundary line and after the closing one is not a part.
+  const sections = boundary && part.body.includes(`--${boundary}--`)
+    ? part.body.split(new RegExp(`(?:^|\\r?\\n)--${pattern}(?:--)?[ \\t]*(?=\\r?\\n|$)`)).slice(1, -1)
+    : [];
+  if (sections.length === 0) throw new UserError('This draft has a layout that cannot be edited here. It was not changed.');
+  part.parts = sections.map((section) => parseMime(section.replace(/^\r?\n/, '')));
+  return part;
+}
+
+function replaceParts(part: MimePart, parts: MimePart[]): MimePart {
+  const boundary = mimeBoundary(part);
+  const sections = parts.map((child) => [`--${boundary}`, ...child.headers, '', child.body].join('\r\n'));
+  return { ...part, parts, body: [...sections, `--${boundary}--`].join('\r\n') };
+}
+
+function multipart(subtype: 'alternative' | 'related' | 'mixed', parts: MimePart[]): MimePart {
+  const boundary = `${subtype}_${Date.now()}_${Math.random().toString(36).substring(2)}`;
+  return replaceParts({ headers: [`Content-Type: multipart/${subtype}; boundary="${boundary}"`], body: '', parts: [] }, parts);
+}
+
+function textPart(subtype: 'plain' | 'html', text: string): MimePart {
+  return {
+    headers: [`Content-Type: text/${subtype}; charset=UTF-8`, 'Content-Transfer-Encoding: base64'],
+    body: base64Lines(Buffer.from(text, 'utf-8')),
+    parts: [],
+  };
+}
+
+function leafParts(part: MimePart): MimePart[] {
+  return part.parts.length > 0 ? part.parts.flatMap(leafParts) : [part];
+}
+
+/** Sorts a part into message text, a picture shown inside the HTML, or an attached file. */
+function partKind(part: MimePart): 'text' | 'html' | 'picture' | 'file' {
+  const type = mimeHeader(part, 'Content-Type');
+  const disposition = mimeHeader(part, 'Content-Disposition');
+  if (/^attachment/i.test(disposition)) return 'file';
+  const isNamed = /\b(?:file)?name\*?\d*\*?\s*=/i.test(`${disposition};${type}`);
+  if (!isNamed && (!type || /^text\/plain/i.test(type))) return 'text';
+  if (!isNamed && /^text\/html/i.test(type)) return 'html';
+  return /^image\//i.test(type) && mimeHeader(part, 'Content-ID') ? 'picture' : 'file';
+}
+
+function partName(part: MimePart): string {
+  const source = `${mimeHeader(part, 'Content-Disposition')};${mimeHeader(part, 'Content-Type')}`;
+  return source.match(/\b(?:file)?name\s*=\s*"?([^";]+)/i)?.[1].trim() ?? 'unnamed picture';
+}
+
+function withoutFiles(part: MimePart): MimePart {
+  if (part.parts.length === 0) return part;
+  const kept = part.parts.filter((child) => child.parts.length > 0 || partKind(child) !== 'file').map(withoutFiles);
+  return replaceParts(part, kept.length > 0 ? kept : [textPart('plain', '')]);
+}
+
+export interface DraftChanges {
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  body?: string;
+  htmlBody?: string;
+  mimeType?: 'text/plain' | 'text/html' | 'multipart/alternative';
+  attachments?: string[];
+  keepAttachments?: boolean;
+}
+
+/** Changes the given parts of a draft; everything left out keeps its current value. */
+export async function editDraft(gmail: Gmail, draftId: string, changes: DraftChanges): Promise<{
+  draft: gmail_v1.Schema$Draft;
+  attachmentsCount: number;
+  inlineImagesRemoved: string[];
+  bodyNote?: string;
+}> {
+  const { to, cc, bcc, subject, body, htmlBody, mimeType, attachments = [], keepAttachments = true } = changes;
+  const isUnchanged = [to, cc, bcc, subject, body, htmlBody].every((value) => value === undefined);
+  if (isUnchanged && attachments.length === 0 && keepAttachments) {
+    throw new UserError('Nothing to change. Pass at least one part of the draft.');
   }
-  return result;
+  assertSafeHeaderFields({ to: to ?? [], cc, bcc, subject: subject ?? '' });
+
+  const message = (await getDraft(gmail, draftId, 'raw')).message;
+  if (!message?.raw) throw new UserError(`Could not read draft ${draftId}; it was not changed.`);
+  const current = parseMime(Buffer.from(message.raw, 'base64url').toString('latin1'));
+
+  // Gmail writes a new date and message ID when it saves the draft.
+  let headers = current.headers.filter((line) => !/^(content-[^:]*|date|message-id):/i.test(line));
+  const setHeader = (name: string, value: string | undefined) => {
+    if (value === undefined) return;
+    headers = headers.filter((line) => !line.toLowerCase().startsWith(`${name.toLowerCase()}:`));
+    if (value) headers.push(`${name}: ${value}`);
+  };
+  setHeader('To', to?.join(', '));
+  setHeader('Cc', cc?.join(', '));
+  setHeader('Bcc', bcc?.join(', '));
+  setHeader('Subject', subject === undefined ? undefined : encodeEmailHeader(subject));
+
+  let content: MimePart = { ...current, headers: current.headers.filter((line) => /^content-/i.test(line)) };
+  let inlineImagesRemoved: string[] = [];
+  let bodyNote: string | undefined;
+
+  const newText = mimeType === 'text/html' ? undefined : body;
+  const newHtml = mimeType === 'text/html' ? body ?? htmlBody : htmlBody;
+  if (newText !== undefined || newHtml !== undefined) {
+    // The plain and HTML versions must say the same thing, so a version that was not passed is rebuilt.
+    const existing = leafParts(content);
+    const hasHtml = existing.some((part) => partKind(part) === 'html');
+    const html = newHtml ?? (hasHtml ? textToHtml(newText!) : undefined);
+    const text = newText ?? htmlToText(newHtml!);
+    if (newHtml === undefined && hasHtml) {
+      bodyNote = 'The HTML version was rebuilt from body, so its earlier formatting, links and signature are gone.';
+    } else if (newText === undefined) {
+      bodyNote = 'The plain-text version was rebuilt from the HTML.';
+    }
+    content = textPart('plain', text);
+    if (html !== undefined) content = multipart('alternative', [content, textPart('html', html)]);
+
+    const pictures = existing.filter((part) => partKind(part) === 'picture');
+    const isShown = (part: MimePart) => !!html?.includes(`cid:${mimeHeader(part, 'Content-ID').replace(/^<|>$/g, '')}`);
+    const shown = pictures.filter(isShown);
+    inlineImagesRemoved = pictures.filter((part) => !isShown(part)).map(partName);
+    if (shown.length > 0) content = multipart('related', [content, ...shown]);
+
+    const files = existing.filter((part) => partKind(part) === 'file');
+    if (files.length > 0) content = multipart('mixed', [content, ...files]);
+  }
+  if (!keepAttachments) content = withoutFiles(content);
+  if (attachments.length > 0) {
+    const added = await Promise.all(attachments.map(readAttachmentPart));
+    content = /^multipart\/mixed/i.test(mimeHeader(content, 'Content-Type'))
+      ? replaceParts(content, [...content.parts, ...added])
+      : multipart('mixed', [content, ...added]);
+  }
+
+  const raw = [...headers, ...content.headers, '', content.body].join('\r\n');
+  return {
+    draft: await updateDraft(gmail, draftId, Buffer.from(raw, 'latin1'), message.threadId || undefined),
+    attachmentsCount: leafParts(content).filter((part) => partKind(part) === 'file').length,
+    inlineImagesRemoved,
+    bodyNote,
+  };
 }
 
-export async function updateDraft(gmail: Gmail, draftId: string, rawEmail: string, threadId?: string): Promise<gmail_v1.Schema$Draft> {
+async function updateDraft(gmail: Gmail, draftId: string, rawEmail: Buffer, threadId?: string): Promise<gmail_v1.Schema$Draft> {
   try {
-    const encodedEmail = base64UrlEncode(rawEmail);
     const response = await gmail.users.drafts.update({
       userId: 'me',
       id: draftId,
       requestBody: {
         message: {
-          raw: encodedEmail,
+          raw: rawEmail.toString('base64url'),
           ...(threadId ? { threadId } : {}),
         },
       },

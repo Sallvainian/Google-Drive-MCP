@@ -18,7 +18,8 @@ const suggestContext = new AsyncLocalStorage<SuggestContext | null>();
 /**
  * Tools that edit the content of an existing Doc. Tools missing here always edit
  * directly: addTab, renameTab and updateTableColumnWidth (the API refuses them as
- * suggestions), cloneTable (it copies column widths), and tools that create a Doc.
+ * suggestions), cloneTable (it copies column widths), addComment (a comment is not an
+ * edit), and tools that create a Doc.
  */
 export const SUGGESTABLE_TOOLS: ReadonlySet<string> = new Set([
   'appendToGoogleDoc',
@@ -41,9 +42,13 @@ export const SUGGESTABLE_TOOLS: ReadonlySet<string> = new Set([
   'editTableCell',
   'insertDocTableRow',
   'deleteDocTableRow',
+  'mergeDocTableCells',
+  'unmergeDocTableCells',
   'insertPageBreak',
   'insertSectionBreak',
   'updateSectionStyle',
+  'setHeaderOrFooter',
+  'insertFootnote',
   'insertImageFromUrl',
   'insertLocalImage',
   'formatMatchingText',

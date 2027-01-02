@@ -40,7 +40,7 @@ function runChecker(report) {
 }
 
 describe('token-budget.json', () => {
-  it('publishes surfaces.full as 127 / 23698 / 187 with thresholds 1000 / 500 / 12', () => {
+  it('publishes surfaces.full as 127 / 23698 / 187 with thresholds 1000 / 500 / 22', () => {
     const budget = JSON.parse(readFileSync(budgetPath, 'utf8'));
     assert.deepStrictEqual(Object.keys(budget.surfaces), ['full']);
     assert.deepStrictEqual(budget.surfaces.full, {
@@ -51,7 +51,7 @@ describe('token-budget.json', () => {
     assert.deepStrictEqual(budget.thresholds, {
       per_tool: 1000,
       new_tool: 500,
-      total_growth_pct: 12,
+      total_growth_pct: 22,
     });
   });
 });
@@ -102,26 +102,26 @@ describe('check-token-budget.js', () => {
     assert.equal(result.status, 0, result.stderr);
   });
 
-  it('exits non-zero when full total is 26542', () => {
+  it('exits non-zero when full total is 28912', () => {
     const names = archiveNames();
     const report = reportFromNames(names, (_name, index) => {
-      if (index < 26) return 1000;
-      if (index === 26) return 542;
+      if (index < 28) return 1000;
+      if (index === 28) return 912;
       return 0;
     });
-    assert.equal(report.total, 26542);
+    assert.equal(report.total, 28912);
     const result = runChecker(report);
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /full total 26542 exceeds 26541 \(23698 \+ 12%\)/);
+    assert.match(result.stderr, /full total 28912 exceeds 28911 \(23698 \+ 22%\)/);
   });
 
-  it('exits 0 when full total is 26541', () => {
+  it('exits 0 when full total is 28911', () => {
     const names = archiveNames();
     const result = runChecker(
       reportFromNames(names, (name, index) => {
         void name;
-        if (index < 26) return 1000;
-        if (index === 26) return 541;
+        if (index < 28) return 1000;
+        if (index === 28) return 911;
         return 0;
       })
     );

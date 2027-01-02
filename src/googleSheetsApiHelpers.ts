@@ -1162,3 +1162,183 @@ export async function listSheetsComments(
       : {}),
   };
 }
+
+// --- Sort, find and replace, merge ---
+
+async function updateSpreadsheet(
+  sheets: Sheets,
+  spreadsheetId: string,
+  request: sheets_v4.Schema$Request,
+  action: string
+): Promise<sheets_v4.Schema$Response> {
+  try {
+    const response = await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [request] } });
+    return response.data.replies?.[0] ?? {};
+  } catch (error: any) {
+    if (error.code === 404) {
+      throw new UserError(`Spreadsheet not found (ID: ${spreadsheetId}). Check the ID.`);
+    }
+    if (error.code === 403) {
+      throw new UserError(`Permission denied for spreadsheet (ID: ${spreadsheetId}). Ensure you have write access.`);
+    }
+    throw new UserError(`Failed to ${action}: ${error.message || 'Unknown error'}`);
+  }
+}
+
+async function resolveGridRange(
+  sheets: Sheets,
+  spreadsheetId: string,
+  range: string
+): Promise<sheets_v4.Schema$GridRange> {
+  const { sheetName, a1Range } = parseRange(range);
+  return parseA1ToGridRange(a1Range, await resolveSheetId(sheets, spreadsheetId, sheetName));
+}
+
+/**
+ * Sorts the rows of a range by one or more columns
+ */
+export async function sortRange(
+  sheets: Sheets,
+  spreadsheetId: string,
+  range: string,
+  sortBy: { column: string; descending?: boolean }[]
+): Promise<void> {
+  const gridRange = await resolveGridRange(sheets, spreadsheetId, range);
+  const sortSpecs = sortBy.map(({ column, descending }) => {
+    // The API counts from column A, not from the start of the range.
+    const dimensionIndex = colLettersToIndex(column);
+    if (dimensionIndex < (gridRange.startColumnIndex ?? 0) || dimensionIndex >= (gridRange.endColumnIndex ?? Infinity)) {
+      throw new UserError(`Column ${column} is outside ${range}. Nothing was sorted.`);
+    }
+    return { dimensionIndex, sortOrder: descending ? 'DESCENDING' : 'ASCENDING' };
+  });
+  await updateSpreadsheet(sheets, spreadsheetId, { sortRange: { range: gridRange, sortSpecs } }, 'sort range');
+}
+
+/**
+ * Finds and replaces text in a range, a sheet or the whole spreadsheet
+ */
+export async function findReplace(
+  sheets: Sheets,
+  spreadsheetId: string,
+  options: {
+    find: string;
+    replacement: string;
+    range?: string;
+    sheetName?: string;
+    allSheets?: boolean;
+    matchCase?: boolean;
+    matchEntireCell?: boolean;
+    searchByRegex?: boolean;
+    includeFormulas?: boolean;
+  }
+): Promise<sheets_v4.Schema$FindReplaceResponse> {
+  const { range, sheetName, allSheets, ...search } = options;
+  if ([range, sheetName, allSheets].filter(Boolean).length !== 1) {
+    throw new UserError('Pass exactly one of range, sheetName or allSheets: true. Nothing was changed.');
+  }
+  const scope = range
+    ? { range: await resolveGridRange(sheets, spreadsheetId, range) }
+    : sheetName
+      ? { sheetId: await resolveSheetId(sheets, spreadsheetId, sheetName) }
+      : { allSheets: true };
+  const reply = await updateSpreadsheet(sheets, spreadsheetId, { findReplace: { ...search, ...scope } }, 'find and replace');
+  return reply.findReplace ?? {};
+}
+
+export type MergeType = 'MERGE_ALL' | 'MERGE_ROWS' | 'MERGE_COLUMNS';
+
+/** Cells whose contents a merge would throw away: all but the first cell of each merged block. */
+function cellsLostInMerge(
+  values: unknown[][],
+  gridRange: sheets_v4.Schema$GridRange,
+  mergeType: MergeType
+): string[] {
+  const lost: string[] = [];
+  values.forEach((row, rowOffset) => {
+    row.forEach((value, columnOffset) => {
+      const isKept =
+        (mergeType === 'MERGE_ROWS' || rowOffset === 0) && (mergeType === 'MERGE_COLUMNS' || columnOffset === 0);
+      if (isKept || value === '' || value == null) return;
+      lost.push(rowColToA1((gridRange.startRowIndex ?? 0) + rowOffset, (gridRange.startColumnIndex ?? 0) + columnOffset));
+    });
+  });
+  return lost;
+}
+
+/**
+ * Merges cells, refusing first if that would throw values away
+ * @returns The cells whose contents may have been discarded. When the first cell is empty Google
+ * usually keeps the next value, but not if that cell holds an empty string, which reads the same.
+ */
+export async function mergeCells(
+  sheets: Sheets,
+  spreadsheetId: string,
+  range: string,
+  mergeType: MergeType,
+  allowDataLoss: boolean
+): Promise<string[]> {
+  const gridRange = await resolveGridRange(sheets, spreadsheetId, range);
+  let values: unknown[][];
+  try {
+    // Read the very range that gets merged, as formulas, so a formula that shows nothing still counts.
+    const response = await sheets.spreadsheets.values.batchGetByDataFilter({
+      spreadsheetId,
+      requestBody: { dataFilters: [{ gridRange }], valueRenderOption: 'FORMULA' },
+    });
+    values = response.data.valueRanges?.[0]?.valueRange?.values ?? [];
+  } catch (error: any) {
+    throw new UserError(`Could not check ${range} for values that would be lost, so nothing was merged: ${error.message || 'Unknown error'}`);
+  }
+  const lost = cellsLostInMerge(values, gridRange, mergeType);
+  if (lost.length > 0 && !allowDataLoss) {
+    const shown = lost.slice(0, 10).join(', ') + (lost.length > 10 ? ` and ${lost.length - 10} more` : '');
+    throw new UserError(
+      `Merging ${range} could permanently discard the contents of ${lost.length} cell(s): ${shown}. Nothing was merged. Move them first, or pass allowDataLoss: true if the user agrees to lose them.`
+    );
+  }
+  await updateSpreadsheet(sheets, spreadsheetId, { mergeCells: { range: gridRange, mergeType } }, 'merge cells');
+  return lost;
+}
+
+/**
+ * Splits every merged cell inside a range
+ */
+export async function unmergeCells(sheets: Sheets, spreadsheetId: string, range: string): Promise<void> {
+  const gridRange = await resolveGridRange(sheets, spreadsheetId, range);
+  await updateSpreadsheet(sheets, spreadsheetId, { unmergeCells: { range: gridRange } }, 'unmerge cells');
+}
+
+// --- Charts ---
+
+/**
+ * Picks the chart to use: the given one, or the only one in the spreadsheet
+ */
+export async function resolveChartId(sheets: Sheets, spreadsheetId: string, chartId?: number): Promise<number> {
+  if (chartId !== undefined) return chartId;
+  let found: sheets_v4.Schema$Sheet[];
+  try {
+    const response = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: 'sheets(properties(title),charts(chartId,spec(title)))',
+    });
+    found = response.data.sheets ?? [];
+  } catch (error: any) {
+    if (error.code === 404) {
+      throw new UserError(`Spreadsheet not found (ID: ${spreadsheetId}). Check the ID.`);
+    }
+    if (error.code === 403) {
+      throw new UserError(`Permission denied for spreadsheet (ID: ${spreadsheetId}). Ensure you have read access.`);
+    }
+    throw new UserError(`Failed to list charts: ${error.message || 'Unknown error'}`);
+  }
+  const charts = found.flatMap((sheet) => (sheet.charts ?? []).map((chart) => ({ chart, sheet: sheet.properties?.title })));
+  if (charts.length === 0) throw new UserError('This spreadsheet has no charts.');
+  if (charts.length > 1) {
+    const list = charts
+      .map(({ chart, sheet }) => `- ${chart.chartId}: ${chart.spec?.title || '(no title)'} (sheet "${sheet}")`)
+      .join('\n');
+    throw new UserError(`This spreadsheet has ${charts.length} charts. Pass one as chartId:\n${list}`);
+  }
+  return charts[0].chart.chartId!;
+}

@@ -122,12 +122,12 @@ TypeScript ESM on npm, no framework beyond FastMCP.
   status-code branch, not a size check, so a genuine permission-denied takes the same
   path. Do not add export paths that skip the fallback.
 - `addCommentHelper` is dead code that throws `NotImplementedError`. The `addComment` tool
-  works — it calls the Drive API directly.
+  works — it uses `insertComment` in `googleDocsApiHelpers.ts`, a Docs API request.
 - `fixListFormatting` converts only clear cases on purpose: two or more marked lines in a
   row, numbers counting up from 1. Do not loosen `findTypedLists` to catch single lines.
 - Omitted `tabId` still reads and writes `document.body`, not the first document tab,
   even where some tool descriptions say "first tab". Do not implement a first-tab
   fallback as if the description were the contract. `replaceAllText` without `tabId`
   is whole-document on purpose.
-- Programmatically created comments land in "All Comments" but are not visibly anchored
-  in the Docs UI.
+- Only the Docs API can pin a comment to text. A comment created through the Drive API
+  lands in "All Comments" and is not visibly anchored in the Docs UI.

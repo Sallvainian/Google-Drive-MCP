@@ -30,7 +30,9 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 
 ### Document Structure
 
-- **Tables:** Create tables with `insertTable`
+- **Tables:** Create tables with `insertTable`, and merge or split cells with `mergeDocTableCells` and `unmergeDocTableCells`
+- **Headers and Footers:** Add or edit the header or footer with `setHeaderOrFooter`. If it already has text, you choose whether to replace it or add a line
+- **Footnotes:** Insert a numbered footnote with `insertFootnote`
 - **Page Breaks:** Insert page breaks with `insertPageBreak`
 - **Images:** Insert images from URLs with `insertImageFromUrl`, or upload local images with `insertLocalImage`
 - **Fix Typed Lists:** Turn lines typed as `- item` or `1. item` into real Google Docs lists with `fixListFormatting`
@@ -41,7 +43,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **List Comments:** View all comments in a document with `listComments` (shows author, date, and quoted text)
 - **List Spreadsheet Comments:** `listSheetsComments`, with an optional sheet and cell range. `getComment`, `replyToComment`, `resolveComment` and `deleteComment` also work on spreadsheets: pass the spreadsheet ID as `documentId`
 - **Get Comment Details:** Get specific comment with replies using `getComment`
-- **Add Comments:** Comment on a document with `addComment`, or on a spreadsheet with `createSheetsComment`
+- **Add Comments:** Comment on exact words in a document with `addComment`, or on a spreadsheet with `createSheetsComment`
 - **Reply to Comments:** Add replies to existing comments with `replyToComment`
 - **Resolve Comments:** Mark comments as resolved with `resolveComment`
 - **Delete Comments:** Remove comments from documents with `deleteComment`
@@ -53,6 +55,9 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Append Rows:** Add new rows to sheets with `appendSpreadsheetRows`
 - **Insert and Delete Rows:** Add or remove whole rows anywhere in a sheet with `insertRows` and `deleteRows`
 - **Clear Ranges:** Clear cell values with `clearSpreadsheetRange`
+- **Sort:** Sort the rows of a range by one or more columns with `sortRange`
+- **Find and Replace:** Replace text in a range, a sheet or the whole spreadsheet with `findReplace`
+- **Merge Cells:** Merge and split cells with `mergeCells` and `unmergeCells`. A merge that would discard values is refused unless you allow it
 - **Spreadsheet Info:** Get detailed metadata and sheet list with `getSpreadsheetInfo`
 - **Create Spreadsheets:** Create new spreadsheets with `createSpreadsheet` (optionally with initial data)
 - **Add Sheets:** Add new sheets/tabs to spreadsheets with `addSpreadsheetSheet`
@@ -69,6 +74,8 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Upload and Convert:** Upload local files with `uploadFile`. Set `convertToGoogleFormat` to turn `.docx` into a Doc, `.xlsx` or `.csv` into a Sheet, or `.pptx` into Slides
 - **Replace File Content:** Swap in a new version of a PDF, Office or other uploaded file with `replaceFileContent`, keeping its link, folder and sharing
 - **Plain-text Files:** Create, read and edit `.md` and other text files in place with `createMarkdownFile`, `readMarkdownFile` and `updateMarkdownFile`
+- **Read PDF and Word Files:** Read the text of a PDF or `.docx` file, up to 20 MB, with `readPdfOrDocx`. Nothing is saved to your computer. Scanned pages have no text to read
+- **Older Versions:** List a file's older versions with `listFileVersions` and save one to your computer with `downloadFileVersion`. Drive may remove older versions of uploaded files after about 30 days
 - **Document Creation:** Create new docs (`createDocument`) or from templates (`createFromTemplate`)
 
 ### 🆕 Google Slides Support
@@ -76,14 +83,16 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Read Presentations:** Get presentation metadata and content with `getPresentation`, list slides with `listSlides`, get detailed slide content with `getSlide`
 - **Create Presentations:** Create new presentations with `createPresentation`
 - **Slide Management:** Add slides with `addSlide`, duplicate with `duplicateSlide`, delete with `deleteSlide`, reorder with `moveSlide`
-- **Elements:** Add text boxes (`addTextBox`), shapes (`addShape`), images (`addImage`), tables (`addTable`)
+- **Elements:** Add text boxes (`addTextBox`), shapes (`addShape`), images (`addImage`), tables (`addTable`), YouTube or Drive videos (`addVideo`), charts from a Google Sheet (`addSheetsChart`)
+- **Slide Pictures:** Save a slide as a PNG picture with `getSlideThumbnail`
 - **Content Editing:** Insert or replace text in elements with `insertTextInElement`, update speaker notes with `updateSpeakerNotes`
 - **Element Management:** Delete elements with `deleteElement`
 
 ### Gmail
 
 - **Inbox Triage:** Get up to 50 unread inbox emails with excerpts in one call with `triage_inbox`
-- **Drafts:** `update_draft` keeps a draft in its conversation and keeps its attachments (`keepAttachments: false` removes them; `attachments` adds files)
+- **Drafts:** `update_draft` changes only the parts you pass and keeps the rest, including the conversation and attachments (`keepAttachments: false` removes them; `attachments` adds files). A new `body` also rebuilds the HTML version, so earlier formatting is lost unless you pass `htmlBody` too
+- **Signature:** Pass `includeSignature: true` to `send_email`, `draft_email`, `reply_to_email` or `forward_email` to add your Gmail signature
 
 ### Integration
 
@@ -486,13 +495,6 @@ When writing data to spreadsheets, you can choose how values are interpreted:
 ## Known Limitations
 
 While this MCP server provides comprehensive Google Docs, Sheets, and Drive functionality, there are some limitations imposed by the Google APIs themselves:
-
-### Comment Anchoring
-
-**Programmatically Created Comments Are Not Anchored**: Comments created via the `addComment` tool appear in the "All Comments" list but are not visibly anchored to specific text in the Google Docs UI. They will show "original content deleted" instead of highlighting the intended text range. This is a limitation of the Google Drive API v3 when working with Google Docs files.
-
-- **Workaround**: Comments created manually in the Google Docs UI are properly anchored
-- **Other Operations**: Reply, delete, and list operations work correctly on all comments regardless of how they were created
 
 ### Spreadsheet Comment Locations
 

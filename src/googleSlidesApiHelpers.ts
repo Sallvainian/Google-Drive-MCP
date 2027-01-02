@@ -1,6 +1,8 @@
 // src/googleSlidesApiHelpers.ts
+import { writeFileSync } from 'node:fs';
 import { google, slides_v1 } from 'googleapis';
 import { UserError } from 'fastmcp';
+import { assertDestinationNotSymlink, assertDownloadDirectory, resolveSafeDownloadPath } from './googleGmailApiHelpers.js';
 
 type Slides = slides_v1.Slides;
 
@@ -174,6 +176,60 @@ export async function getSlide(
     }
     throw new UserError(`Failed to get slide: ${error.message}`);
   }
+}
+
+/**
+ * Saves a picture of a slide as a PNG file
+ * @param slides - Google Slides API client
+ * @param options - Slide, local folder and picture size
+ * @returns Path and pixel size of the saved file
+ */
+export async function saveSlideThumbnail(
+  slides: Slides,
+  options: {
+    presentationId: string;
+    pageObjectId: string;
+    savePath: string;
+    filename?: string;
+    overwrite?: boolean;
+    size?: 'SMALL' | 'MEDIUM' | 'LARGE';
+  }
+): Promise<{ savedTo: string; width?: number | null; height?: number | null }> {
+  const { presentationId, pageObjectId, savePath, overwrite, size = 'LARGE' } = options;
+  assertDownloadDirectory(savePath);
+  let filename = options.filename ?? `slide_${pageObjectId.replace(/[^\w.-]/g, '_')}`;
+  if (!filename.toLowerCase().endsWith('.png')) filename += '.png';
+  const localPath = resolveSafeDownloadPath(savePath, filename, overwrite);
+
+  let thumbnail: slides_v1.Schema$Thumbnail;
+  try {
+    const response = await slides.presentations.pages.getThumbnail({
+      presentationId,
+      pageObjectId,
+      'thumbnailProperties.mimeType': 'PNG',
+      'thumbnailProperties.thumbnailSize': size,
+    });
+    thumbnail = response.data;
+  } catch (error: any) {
+    if (error.code === 404) {
+      throw new UserError(`Slide not found (ID: ${pageObjectId}) in presentation ${presentationId}. Check the IDs.`);
+    }
+    if (error.code === 403) {
+      throw new UserError(`Permission denied for presentation (ID: ${presentationId}).`);
+    }
+    throw new UserError(`Failed to get slide picture: ${error.message}`);
+  }
+  if (!thumbnail.contentUrl) throw new UserError('Google returned no picture for this slide.');
+
+  // The address itself grants access for about 30 minutes, so no token is sent and it is never shown.
+  const response = await fetch(thumbnail.contentUrl);
+  const data = Buffer.from(await response.arrayBuffer());
+  if (!response.ok || data.subarray(1, 4).toString('latin1') !== 'PNG') {
+    throw new UserError(`Google did not return a picture (status ${response.status}). Nothing was saved.`);
+  }
+  assertDestinationNotSymlink(localPath);
+  writeFileSync(localPath, data);
+  return { savedTo: localPath, width: thumbnail.width, height: thumbnail.height };
 }
 
 // --- Element Creation Helpers ---
@@ -404,6 +460,105 @@ export function buildCreateTableRequest(
       objectId: objectId || generateObjectId('table'),
       rows: rows,
       columns: columns,
+      elementProperties: {
+        pageObjectId: pageObjectId,
+        size: createSize(width, height),
+        transform: createTransform(x, y),
+      },
+    },
+  };
+}
+
+/**
+ * Works out where a video comes from
+ * @param video - YouTube or Google Drive link, or a bare video or file ID
+ * @returns Source and ID for a CreateVideo request
+ */
+export function parseVideoSource(video: string): { source: 'YOUTUBE' | 'DRIVE'; id: string } {
+  const value = video.trim();
+  // YouTube IDs are always 11 characters; Drive file IDs are much longer.
+  if (/^[\w-]{11}$/.test(value)) return { source: 'YOUTUBE', id: value };
+  if (/^[\w-]{20,}$/.test(value)) return { source: 'DRIVE', id: value };
+
+  const url = URL.canParse(value) ? new URL(value) : null;
+  const host = url?.hostname.replace(/^(www|m|music)\./, '');
+  let id: string | null | undefined;
+  if (url && host === 'youtu.be') {
+    id = url.pathname.split('/')[1];
+  } else if (url && (host === 'youtube.com' || host === 'youtube-nocookie.com')) {
+    id = url.searchParams.get('v') ?? url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/)?.[1];
+  } else if (url && (host === 'drive.google.com' || host === 'docs.google.com')) {
+    id = url.pathname.match(/\/file\/(?:u\/\d+\/)?d\/([^/]+)/)?.[1] ?? url.searchParams.get('id');
+    if (id && /^[\w-]+$/.test(id)) return { source: 'DRIVE', id };
+  }
+  if (id && /^[\w-]{11}$/.test(id)) return { source: 'YOUTUBE', id };
+  throw new UserError(`Not a YouTube or Google Drive video: "${video}". Pass the video's link.`);
+}
+
+/**
+ * Creates a request to add a video
+ * @param pageObjectId - The slide to add the video to
+ * @param video - Source and ID from parseVideoSource
+ * @param x - X position in points
+ * @param y - Y position in points
+ * @param width - Width in points
+ * @param height - Height in points
+ * @param objectId - Optional object ID for the video
+ * @returns CreateVideo request
+ */
+export function buildCreateVideoRequest(
+  pageObjectId: string,
+  video: { source: 'YOUTUBE' | 'DRIVE'; id: string },
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  objectId?: string
+): slides_v1.Schema$Request {
+  return {
+    createVideo: {
+      objectId: objectId || generateObjectId('video'),
+      source: video.source,
+      id: video.id,
+      elementProperties: {
+        pageObjectId: pageObjectId,
+        size: createSize(width, height),
+        transform: createTransform(x, y),
+      },
+    },
+  };
+}
+
+/**
+ * Creates a request to add a chart from a Google Sheet
+ * @param pageObjectId - The slide to add the chart to
+ * @param spreadsheetId - The spreadsheet that holds the chart
+ * @param chartId - The chart's ID
+ * @param linked - Whether the chart stays linked to the spreadsheet
+ * @param x - X position in points
+ * @param y - Y position in points
+ * @param width - Width in points
+ * @param height - Height in points
+ * @param objectId - Optional object ID for the chart
+ * @returns CreateSheetsChart request
+ */
+export function buildCreateSheetsChartRequest(
+  pageObjectId: string,
+  spreadsheetId: string,
+  chartId: number,
+  linked: boolean,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  objectId?: string
+): slides_v1.Schema$Request {
+  return {
+    createSheetsChart: {
+      objectId: objectId || generateObjectId('chart'),
+      spreadsheetId: spreadsheetId,
+      chartId: chartId,
+      linkingMode: linked ? 'LINKED' : 'NOT_LINKED_IMAGE',
       elementProperties: {
         pageObjectId: pageObjectId,
         size: createSize(width, height),

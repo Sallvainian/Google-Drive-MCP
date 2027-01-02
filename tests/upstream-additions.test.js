@@ -1,5 +1,5 @@
 // tests/upstream-additions.test.js
-// Reading fidelity, drafts, sheet rows, spreadsheet comments, .md files, inbox triage, email trash.
+// Reading fidelity, sheet rows, spreadsheet comments, .md files, inbox triage, email trash.
 import { convertDocsJsonToMarkdown } from '../dist/googleDocsApiHelpers.js';
 import { extractCommentLocation } from '../dist/googleSheetsApiHelpers.js';
 import { FastMCP } from 'fastmcp';
@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const m = Object.fromEntries(
   ['sheetsGet', 'sheetsBatch', 'commentsList', 'commentsGet', 'repliesCreate', 'commentsCreate', 'filesGet', 'filesCreate', 'filesUpdate',
-    'draftsGet', 'draftsUpdate', 'attachmentsGet', 'messagesList', 'messagesGet', 'messagesTrash', 'labelsGet'].map((name) => [name, mock.fn()])
+    'messagesList', 'messagesGet', 'messagesTrash', 'labelsGet'].map((name) => [name, mock.fn()])
 );
 google.docs = () => ({});
 google.slides = () => ({});
@@ -24,8 +24,7 @@ google.drive = () => ({
   files: { get: m.filesGet, create: m.filesCreate, update: m.filesUpdate },
 });
 google.gmail = () => ({ users: {
-  drafts: { get: m.draftsGet, update: m.draftsUpdate },
-  messages: { list: m.messagesList, get: m.messagesGet, trash: m.messagesTrash, attachments: { get: m.attachmentsGet } },
+  messages: { list: m.messagesList, get: m.messagesGet, trash: m.messagesTrash },
   labels: { get: m.labelsGet },
 } });
 
@@ -91,44 +90,6 @@ describe('reading Docs as markdown', () => {
       cell(paragraph(run('x | y\n'))),
     ] }] } };
     assert.ok(read(table).includes('| two bold words next | x \\| y |'), read(table));
-  });
-});
-
-describe('update_draft', () => {
-  const update = { draftId: 'dr', to: ['a@b.co'], subject: 'Re: hi', body: 'new' };
-  const raw = () => Buffer.from(lastArg(m.draftsUpdate).requestBody.message.raw, 'base64url').toString();
-
-  beforeEach(() => {
-    m.draftsGet.mock.mockImplementation(async () => ({ data: { id: 'dr', message: { id: 'msg', threadId: 'th', payload: {
-      headers: [{ name: 'In-Reply-To', value: '<2@x>' }, { name: 'References', value: '<1@x>\r\n <2@x>' }],
-      parts: [
-        { filename: 'plan.pdf', mimeType: 'application/pdf', body: { attachmentId: 'att' } },
-        { filename: 'logo.png', mimeType: 'image/png', headers: [{ name: 'Content-Disposition', value: 'inline; filename="logo.png"' }], body: { attachmentId: 'img' } },
-      ],
-    } } } }));
-    m.attachmentsGet.mock.mockImplementation(async () => ({ data: { data: Buffer.from('PDFDATA').toString('base64url') } }));
-    m.draftsUpdate.mock.mockImplementation(async () => ({ data: { id: 'dr', message: { id: 'm2', threadId: 'th' } } }));
-  });
-
-  it('stays in the conversation and keeps attachments', async () => {
-    const result = JSON.parse(await call('update_draft', update));
-    assert.equal(lastArg(m.draftsUpdate).requestBody.message.threadId, 'th');
-    assert.match(raw(), /In-Reply-To: <2@x>\r\nReferences: <1@x> <2@x>\r\n/);
-    assert.ok(raw().includes('filename="plan.pdf"') && raw().includes(Buffer.from('PDFDATA').toString('base64')));
-    assert.equal(result.attachmentsCount, 1);
-    assert.deepStrictEqual(result.inlineImagesRemoved, ['logo.png']);
-  });
-
-  it('drops attachments only when asked', async () => {
-    await call('update_draft', { ...update, keepAttachments: false });
-    assert.equal(raw().includes('plan.pdf'), false);
-    assert.equal(m.attachmentsGet.mock.calls.length, 0);
-  });
-
-  it('changes nothing when an attachment cannot be read', async () => {
-    m.attachmentsGet.mock.mockImplementation(async () => { throw new Error('quota'); });
-    await assert.rejects(call('update_draft', update), /plan\.pdf.*draft was not changed/);
-    assert.equal(m.draftsUpdate.mock.calls.length, 0);
   });
 });
 

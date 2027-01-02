@@ -40,9 +40,13 @@ const ALL_ADD_TOOL_NAMES = [
   'editTableCell',
   'insertDocTableRow',
   'deleteDocTableRow',
+  'mergeDocTableCells',
+  'unmergeDocTableCells',
   'insertPageBreak',
   'insertSectionBreak',
   'updateSectionStyle',
+  'setHeaderOrFooter',
+  'insertFootnote',
   'insertImageFromUrl',
   'insertLocalImage',
   'fixListFormatting',
@@ -76,10 +80,13 @@ const ALL_ADD_TOOL_NAMES = [
   'uploadFile',
   'replaceFileContent',
   'downloadFile',
+  'listFileVersions',
+  'downloadFileVersion',
   'exportDocToPdf',
   'createMarkdownFile',
   'readMarkdownFile',
   'updateMarkdownFile',
+  'readPdfOrDocx',
   'shareFile',
   'makeFilePublic',
   'listFilePermissions',
@@ -96,6 +103,10 @@ const ALL_ADD_TOOL_NAMES = [
   'listGoogleSheets',
   'insertRows',
   'deleteRows',
+  'sortRange',
+  'findReplace',
+  'mergeCells',
+  'unmergeCells',
   'listSheetsComments',
   'createSheetsComment',
   'setDropdownValidation',
@@ -136,6 +147,7 @@ const ALL_ADD_TOOL_NAMES = [
   'listSlides',
   'getSlide',
   'mapSlide',
+  'getSlideThumbnail',
   'createPresentation',
   'addSlide',
   'duplicateSlide',
@@ -143,6 +155,8 @@ const ALL_ADD_TOOL_NAMES = [
   'addShape',
   'addImage',
   'addTable',
+  'addVideo',
+  'addSheetsChart',
   'editSlideTableCell',
   'deleteSlide',
   'deleteElement',
@@ -242,12 +256,12 @@ function addToolNames(source) {
 }
 
 describe('tools/list registration order', () => {
-  it('lists 170 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
+  it('lists 184 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
     const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
     const names = addToolNames(source);
     assert.deepStrictEqual(names, ALL_ADD_TOOL_NAMES);
-    assert.strictEqual(names.length, 170);
-    assert.strictEqual(ADD_TOOL_NAMES.length, 139);
+    assert.strictEqual(names.length, 184);
+    assert.strictEqual(ADD_TOOL_NAMES.length, 153);
     assert.ok(names.includes('addTab'));
     assert.ok(names.includes('renameTab'));
     assert.ok(names.includes('replaceDocumentWithMarkdown'));

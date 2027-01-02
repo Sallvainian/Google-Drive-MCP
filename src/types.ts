@@ -301,6 +301,10 @@ export const EmailReplyParameter = z.object({
   inReplyTo: z.string().optional().describe('Message-ID header of the email being replied to.'),
 });
 
+export const EmailSignatureParameter = z.object({
+  includeSignature: z.boolean().optional().default(false).describe('Add the Gmail signature.'),
+});
+
 // --- Search Parameters ---
 export const GmailSearchParameter = z.object({
   query: z.string().describe('Gmail search query using Gmail search syntax (e.g., "from:user@example.com", "is:unread", "subject:meeting").'),
@@ -404,12 +408,14 @@ export const BatchTrashParameter = z.object({
 export const SendEmailParameter = EmailRecipientsParameter
   .merge(EmailContentParameter)
   .merge(EmailAttachmentsParameter)
-  .merge(EmailReplyParameter);
+  .merge(EmailReplyParameter)
+  .merge(EmailSignatureParameter);
 
 export const DraftEmailParameter = EmailRecipientsParameter
   .merge(EmailContentParameter)
   .merge(EmailAttachmentsParameter)
-  .merge(EmailReplyParameter);
+  .merge(EmailReplyParameter)
+  .merge(EmailSignatureParameter);
 
 // --- Type Exports for Gmail ---
 export type MessageIdArgs = z.infer<typeof MessageIdParameter>;
