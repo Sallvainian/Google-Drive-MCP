@@ -52,7 +52,7 @@ function groupForIndex(index) {
 function expectedNamesForGroups(groups) {
   const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
   const names = addToolNames(source);
-  assert.equal(names.length, 171);
+  assert.equal(names.length, 170);
   const enabled = new Set(groups);
   return names.filter((_name, index) => enabled.has(groupForIndex(index)));
 }
@@ -163,11 +163,11 @@ describe('parseEnabledToolGroups', () => {
 });
 
 describe('group membership vs ADD_TOOL_NAMES', () => {
-  it('default-on families map to 140 names and all maps to 171', () => {
+  it('default-on families map to 139 names and all maps to 170', () => {
     const unsetNames = expectedNamesForGroups([...DEFAULT_TOOL_GROUPS]);
     const allNames = expectedNamesForGroups([...TOOL_GROUPS]);
-    assert.equal(unsetNames.length, 140);
-    assert.equal(allNames.length, 171);
+    assert.equal(unsetNames.length, 139);
+    assert.equal(allNames.length, 170);
     assert.equal(unsetNames.includes('batchWrite'), false);
     assert.equal(unsetNames.includes('insertDateChip'), false);
     assert.equal(allNames.includes('batchWrite'), true);
@@ -230,7 +230,7 @@ describe('createStubAuthorizeEnv MCP_TOOL_GROUPS', () => {
 
 describe('live tools/list MCP_TOOL_GROUPS', () => {
   it(
-    'docs,drive,gmail lists 108 tools including createFormattedDocument and no Sheets/Slides',
+    'docs,drive,gmail lists 107 tools including createFormattedDocument and no Sheets/Slides',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -238,7 +238,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups(['docs', 'drive', 'gmail']);
-      assert.equal(expected.length, 108);
+      assert.equal(expected.length, 107);
       assert.deepStrictEqual(names, expected);
       assert.equal(names.includes('createFormattedDocument'), true);
       assert.equal(names.includes('addTab'), true);
@@ -287,7 +287,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
   );
 
   it(
-    'all lists 171 tools',
+    'all lists 170 tools',
     { timeout: 180000 },
     async () => {
       const listed = await listToolsOverStdio({
@@ -295,7 +295,7 @@ describe('live tools/list MCP_TOOL_GROUPS', () => {
       });
       const names = listed.tools.map((tool) => tool.name);
       const expected = expectedNamesForGroups([...TOOL_GROUPS]);
-      assert.equal(expected.length, 171);
+      assert.equal(expected.length, 170);
       assert.deepStrictEqual(names, expected);
     },
   );

@@ -810,48 +810,6 @@ export async function batchModifyMessages(gmail: Gmail, messageIds: string[], ad
   return { processed, errors };
 }
 
-// --- Delete Message Helper ---
-export async function deleteMessage(gmail: Gmail, messageId: string): Promise<void> {
-  try {
-    await gmail.users.messages.delete({
-      userId: 'me',
-      id: messageId,
-    });
-  } catch (error: any) {
-    if (error.code === 404) {
-      throw new UserError(`Message not found (ID: ${messageId}).`);
-    }
-    throw new UserError(`Gmail API Error: ${error.message}`);
-  }
-}
-
-// --- Batch Delete Messages Helper ---
-export async function batchDeleteMessages(gmail: Gmail, messageIds: string[], batchSize: number = 50): Promise<{
-  deleted: number;
-  errors: string[];
-}> {
-  const errors: string[] = [];
-  let deleted = 0;
-
-  // Process in batches
-  for (let i = 0; i < messageIds.length; i += batchSize) {
-    const batch = messageIds.slice(i, i + batchSize);
-    try {
-      await gmail.users.messages.batchDelete({
-        userId: 'me',
-        requestBody: {
-          ids: batch,
-        },
-      });
-      deleted += batch.length;
-    } catch (error: any) {
-      errors.push(`Batch ${Math.floor(i / batchSize) + 1} failed: ${error.message}`);
-    }
-  }
-
-  return { deleted, errors };
-}
-
 // --- Trash Message Helper ---
 export async function trashMessage(gmail: Gmail, messageId: string): Promise<gmail_v1.Schema$Message> {
   try {
@@ -866,6 +824,33 @@ export async function trashMessage(gmail: Gmail, messageId: string): Promise<gma
     }
     throw new UserError(`Gmail API Error: ${error.message}`);
   }
+}
+
+// --- Batch Trash Messages Helper ---
+const TRASH_BATCH_SIZE = 10;
+
+export async function batchTrashMessages(gmail: Gmail, messageIds: string[]): Promise<{
+  total: number;
+  trashed: number;
+  failed: { messageId: string; error: string }[];
+}> {
+  const uniqueIds = [...new Set(messageIds)];
+  const failed: { messageId: string; error: string }[] = [];
+  let trashed = 0;
+
+  for (let i = 0; i < uniqueIds.length; i += TRASH_BATCH_SIZE) {
+    const batch = uniqueIds.slice(i, i + TRASH_BATCH_SIZE);
+    const results = await Promise.allSettled(batch.map((messageId) => trashMessage(gmail, messageId)));
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        trashed++;
+      } else {
+        failed.push({ messageId: batch[index], error: result.reason.message });
+      }
+    });
+  }
+
+  return { total: uniqueIds.length, trashed, failed };
 }
 
 // --- Untrash Message Helper ---

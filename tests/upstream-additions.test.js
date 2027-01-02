@@ -1,10 +1,11 @@
 // tests/upstream-additions.test.js
-// Reading fidelity, drafts, sheet rows, spreadsheet comments, .md files, inbox triage.
+// Reading fidelity, drafts, sheet rows, spreadsheet comments, .md files, inbox triage, email trash.
 import { convertDocsJsonToMarkdown } from '../dist/googleDocsApiHelpers.js';
 import { extractCommentLocation } from '../dist/googleSheetsApiHelpers.js';
 import { FastMCP } from 'fastmcp';
 import { google } from 'googleapis';
 import assert from 'node:assert';
+import { readdirSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, it, mock } from 'node:test';
@@ -12,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const m = Object.fromEntries(
   ['sheetsGet', 'sheetsBatch', 'commentsList', 'commentsGet', 'repliesCreate', 'commentsCreate', 'filesGet', 'filesCreate', 'filesUpdate',
-    'draftsGet', 'draftsUpdate', 'attachmentsGet', 'messagesList', 'messagesGet', 'labelsGet'].map((name) => [name, mock.fn()])
+    'draftsGet', 'draftsUpdate', 'attachmentsGet', 'messagesList', 'messagesGet', 'messagesTrash', 'labelsGet'].map((name) => [name, mock.fn()])
 );
 google.docs = () => ({});
 google.slides = () => ({});
@@ -24,7 +25,7 @@ google.drive = () => ({
 });
 google.gmail = () => ({ users: {
   drafts: { get: m.draftsGet, update: m.draftsUpdate },
-  messages: { list: m.messagesList, get: m.messagesGet, attachments: { get: m.attachmentsGet } },
+  messages: { list: m.messagesList, get: m.messagesGet, trash: m.messagesTrash, attachments: { get: m.attachmentsGet } },
   labels: { get: m.labelsGet },
 } });
 
@@ -224,6 +225,56 @@ describe('deleteFile', () => {
       'Moved file "Old plan" to trash. It can be restored from the trash.'
     );
     assert.deepStrictEqual(lastArg(m.filesUpdate), { fileId: 'f', requestBody: { trashed: true }, supportsAllDrives: true });
+  });
+});
+
+describe('email trash', () => {
+  const trashedIds = () => m.messagesTrash.mock.calls.map((c) => c.arguments[0].id);
+
+  it('batch_trash_emails trashes each unique ID once, at most 10 at a time', async () => {
+    let active = 0;
+    let peak = 0;
+    m.messagesTrash.mock.mockImplementation(async ({ id }) => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active--;
+      return { data: { id } };
+    });
+    const ids = Array.from({ length: 23 }, (_, i) => `m${i}`);
+    const out = JSON.parse(await call('batch_trash_emails', { messageIds: [...ids, 'm0', 'm22'] }));
+    assert.deepStrictEqual(trashedIds(), ids);
+    assert.deepStrictEqual(m.messagesTrash.mock.calls[0].arguments[0], { userId: 'me', id: 'm0' });
+    assert.equal(peak, 10);
+    assert.deepStrictEqual(out, { success: true, totalMessages: 23, trashedCount: 23, failed: [], canRestore: true });
+  });
+
+  it('batch_trash_emails reports a failed ID and still trashes the others', async () => {
+    m.messagesTrash.mock.mockImplementation(async ({ id }) => {
+      if (id === 'gone') throw { code: 404, message: 'Not Found' };
+      return { data: { id } };
+    });
+    const out = JSON.parse(await call('batch_trash_emails', { messageIds: ['a', 'gone', 'b', 'a'] }));
+    assert.deepStrictEqual(trashedIds(), ['a', 'gone', 'b']);
+    assert.deepStrictEqual(out, {
+      success: false, totalMessages: 3, trashedCount: 2,
+      failed: [{ messageId: 'gone', error: 'Message not found (ID: gone).' }], canRestore: true,
+    });
+  });
+
+  it('batch_trash_emails needs at least one ID', () => {
+    assert.throws(() => tools.get('batch_trash_emails').parameters.parse({ messageIds: [] }), /messageIds/);
+  });
+
+  it('has no way to delete an email permanently', () => {
+    const srcDir = join(repoRoot, 'src');
+    const files = readdirSync(srcDir, { recursive: true }).filter((name) => name.endsWith('.ts'));
+    assert.ok(files.includes('googleGmailApiHelpers.ts'));
+    for (const name of files) {
+      assert.doesNotMatch(readFileSync(join(srcDir, name), 'utf8'), /\b(messages|threads)\s*\.\s*(delete|batchDelete)\b/, name);
+    }
+    assert.equal(tools.has('delete_email'), false);
+    assert.equal(tools.has('batch_delete_emails'), false);
+    assert.equal(tools.has('batch_trash_emails'), true);
   });
 });
 

@@ -396,9 +396,8 @@ export const DownloadAttachmentParameter = MessageIdParameter.extend({
 });
 
 // --- Batch Operations ---
-export const BatchDeleteParameter = z.object({
-  messageIds: z.array(z.string()).min(1).describe('List of message IDs to delete.'),
-  batchSize: z.number().int().min(1).max(1000).optional().default(50).describe('Number of messages to process in each batch.'),
+export const BatchTrashParameter = z.object({
+  messageIds: z.array(z.string()).min(1).describe('List of message IDs to move to trash.'),
 });
 
 // --- Combined Email Parameters for Tools ---
@@ -431,6 +430,6 @@ export type FilterActionArgs = z.infer<typeof FilterActionParameter>;
 export type CreateFilterArgs = z.infer<typeof CreateFilterParameter>;
 export type FilterTemplateArgs = z.infer<typeof FilterTemplateParameter>;
 export type DownloadAttachmentArgs = z.infer<typeof DownloadAttachmentParameter>;
-export type BatchDeleteArgs = z.infer<typeof BatchDeleteParameter>;
+export type BatchTrashArgs = z.infer<typeof BatchTrashParameter>;
 export type SendEmailArgs = z.infer<typeof SendEmailParameter>;
 export type DraftEmailArgs = z.infer<typeof DraftEmailParameter>;

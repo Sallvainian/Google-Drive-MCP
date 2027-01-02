@@ -40,7 +40,7 @@ BatchModifyLabelsParameter,
 CreateFilterParameter,
 FilterTemplateParameter,
 DownloadAttachmentParameter,
-BatchDeleteParameter,
+BatchTrashParameter,
 SendEmailParameter,
 DraftEmailParameter,
 LabelVisibilityParameter,
@@ -7881,32 +7881,6 @@ server.addTool({
   }
 });
 
-// --- delete_email ---
-server.addTool({
-  name: 'delete_email',
-  description: 'Permanently deletes an email. This action cannot be undone. Use trash_email for recoverable deletion.',
-  parameters: MessageIdParameter,
-  execute: async (args, { log }) => {
-    const gmail = await getGmailClient();
-    log.info(`Permanently deleting email: ${args.messageId}`);
-
-    try {
-      await GmailHelpers.deleteMessage(gmail, args.messageId);
-
-      return JSON.stringify({
-        success: true,
-        messageId: args.messageId,
-        action: 'permanently_deleted',
-        warning: 'This action cannot be undone.',
-      }, null, 2);
-    } catch (error: any) {
-      log.error(`Error deleting email: ${error.message}`);
-      if (error instanceof UserError) throw error;
-      throw new UserError(`Failed to delete email: ${error.message}`);
-    }
-  }
-});
-
 // --- download_attachment ---
 server.addTool({
   name: 'download_attachment',
@@ -8115,32 +8089,28 @@ server.addTool({
   }
 });
 
-// --- batch_delete_emails ---
+// --- batch_trash_emails ---
 server.addTool({
-  name: 'batch_delete_emails',
-  description: 'Permanently deletes multiple emails in batches. This action cannot be undone.',
-  parameters: BatchDeleteParameter,
+  name: 'batch_trash_emails',
+  description: 'Moves multiple emails to trash, where untrash_email can restore them.',
+  parameters: BatchTrashParameter,
   execute: async (args, { log }) => {
     const gmail = await getGmailClient();
-    log.info(`Batch deleting ${args.messageIds.length} emails`);
+    log.info(`Moving ${args.messageIds.length} emails to trash`);
 
     try {
-      const result = await GmailHelpers.batchDeleteMessages(
-        gmail,
-        args.messageIds,
-        args.batchSize
-      );
+      const result = await GmailHelpers.batchTrashMessages(gmail, args.messageIds);
 
       return JSON.stringify({
-        success: result.errors.length === 0,
-        totalMessages: args.messageIds.length,
-        deletedCount: result.deleted,
-        errors: result.errors,
-        warning: 'Permanently deleted messages cannot be recovered.',
+        success: result.failed.length === 0,
+        totalMessages: result.total,
+        trashedCount: result.trashed,
+        failed: result.failed,
+        canRestore: true,
       }, null, 2);
     } catch (error: any) {
-      log.error(`Error batch deleting emails: ${error.message}`);
-      throw new UserError(`Failed to batch delete emails: ${error.message}`);
+      log.error(`Error batch trashing emails: ${error.message}`);
+      throw new UserError(`Failed to batch trash emails: ${error.message}`);
     }
   }
 });

@@ -155,7 +155,6 @@ const ALL_ADD_TOOL_NAMES = [
   'search_emails',
   'triage_inbox',
   'modify_email',
-  'delete_email',
   'download_attachment',
   'list_email_labels',
   'create_label',
@@ -163,7 +162,7 @@ const ALL_ADD_TOOL_NAMES = [
   'delete_label',
   'get_or_create_label',
   'batch_modify_emails',
-  'batch_delete_emails',
+  'batch_trash_emails',
   'create_filter',
   'list_filters',
   'get_filter',
@@ -243,12 +242,12 @@ function addToolNames(source) {
 }
 
 describe('tools/list registration order', () => {
-  it('lists 171 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
+  it('lists 170 unique addTool names in file order, first readGoogleDoc last send_draft', () => {
     const source = readFileSync(join(srcDir, 'server.ts'), 'utf8');
     const names = addToolNames(source);
     assert.deepStrictEqual(names, ALL_ADD_TOOL_NAMES);
-    assert.strictEqual(names.length, 171);
-    assert.strictEqual(ADD_TOOL_NAMES.length, 140);
+    assert.strictEqual(names.length, 170);
+    assert.strictEqual(ADD_TOOL_NAMES.length, 139);
     assert.ok(names.includes('addTab'));
     assert.ok(names.includes('renameTab'));
     assert.ok(names.includes('replaceDocumentWithMarkdown'));
