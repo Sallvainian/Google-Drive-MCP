@@ -11,9 +11,9 @@ import { after, beforeEach, describe, it, mock } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const m = Object.fromEntries(
-  ['docsGet', 'filesGet', 'filesList', 'filesCreate', 'filesUpdate', 'filesExport', 'sheetsGet', 'sheetsBatch'].map((name) => [name, mock.fn()])
+  ['docsGet', 'filesGet', 'filesList', 'filesCreate', 'filesUpdate', 'filesExport', 'docsBatch', 'repliesCreate', 'sheetsGet', 'sheetsBatch'].map((name) => [name, mock.fn()])
 );
-google.docs = () => ({ documents: { get: m.docsGet } });
+google.docs = () => ({ documents: { get: m.docsGet, batchUpdate: m.docsBatch } });
 google.slides = () => ({});
 google.gmail = () => ({});
 google.sheets = () => ({ spreadsheets: { get: m.sheetsGet, batchUpdate: m.sheetsBatch } });
@@ -24,6 +24,7 @@ const receive = (fn) => async (params) => {
 };
 google.drive = () => ({
   files: { get: m.filesGet, list: m.filesList, create: receive(m.filesCreate), update: receive(m.filesUpdate), export: m.filesExport },
+  replies: { create: m.repliesCreate },
 });
 
 const tools = new Map();
@@ -65,6 +66,32 @@ const local = (name, content = 'NEW') => {
   writeFileSync(path, content);
   return path;
 };
+
+// A zip whose parts are stored unpacked, which is enough for a .docx that is only inspected.
+function zip(files) {
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const shared = Buffer.alloc(26);
+    shared.writeUInt32LE(data.length, 14);
+    shared.writeUInt32LE(data.length, 18);
+    shared.writeUInt16LE(name.length, 22);
+    const place = Buffer.alloc(14);
+    place.writeUInt32LE(offset, 10);
+    local.push(Buffer.from('PK\x03\x04'), shared, Buffer.from(name), data);
+    central.push(Buffer.from('PK\x01\x02\x14\x00'), shared, place, Buffer.from(name));
+    offset += 30 + name.length + data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.write('PK\x05\x06', 'latin1');
+  end.writeUInt16LE(central.length / 4, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, directory, end]);
+}
 
 const DOC = 'application/vnd.google-apps.document';
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -189,9 +216,106 @@ describe('replaceFileContent', () => {
     assert.equal(count(m.filesUpdate), 2);
   });
 
+  // What documents.get returns: threads are listed whether or not they still have text ("live").
+  const docState = ({ tabs = 1, suggestions = [], comments = [] } = {}) => ({
+    data: {
+      tabs: Array.from({ length: tabs }, (_, i) => ({
+        tabProperties: { tabId: `t.${i}` },
+        documentTab: {
+          body: { content: [{ paragraph: { elements: [{ textRun: { content: 'x', suggestedInsertionIds: suggestions.filter((s) => s.live).map((s) => s.id) } }] } }] },
+          commentAnchors: Object.fromEntries(comments.filter((c) => c.live).map((c) => [c.anchor, {}])),
+        },
+      })),
+      suggestions: suggestions.map((s) => ({ status: s.status ?? 'OPEN', suggestionId: s.id })),
+      comments: comments.map((c) => ({ status: c.status ?? 'OPEN', commentId: c.id, anchorId: c.anchor })),
+    },
+  });
+  const reviewedDocx = ({ changes = 1, threads = 1 } = {}) =>
+    zip({
+      'word/document.xml': `<w:body>${'<w:ins w:id="1"><w:r/></w:ins>'.repeat(changes)}<w:insideH/></w:body>`,
+      'word/comments.xml': `<w:comments>${'<w:comment w:id="0"/>'.repeat(threads)}<w:comment w:id="9"></w:comment></w:comments>`,
+      'word/commentsExtended.xml': '<w15:commentEx w15:paraId="2" w15:paraIdParent="1"/>',
+    });
+  const replaceDoc = (content) => call('replaceFileContent', { fileId: 'f', localFilePath: local('r.docx', content) });
+
+  it('replaces a Google Doc from a .docx, which Drive converts', async () => {
+    target(DOC, 'Resume');
+    // Threads whose text is gone are still listed as open; they are not a reason to stop.
+    m.docsGet.mock.mockImplementation(async () =>
+      docState({ suggestions: [{ id: 'stale' }], comments: [{ id: 'c0', anchor: 'kix.old' }] })
+    );
+    m.filesUpdate.mock.mockImplementation(async () => ({ data: { id: 'f', mimeType: DOC } }));
+    const result = JSON.parse(await call('replaceFileContent', { fileId: 'f', localFilePath: local('Resume.DOCX') }));
+    const sent = lastArg(m.filesUpdate);
+    assert.equal(sent.fileId, 'f');
+    assert.equal(sent.requestBody, undefined);
+    assert.equal(sent.media.mimeType, DOCX);
+    assert.equal(sent.sentText, 'NEW');
+    assert.deepStrictEqual(result, { id: 'f', mimeType: DOC });
+    assert.equal(count(m.docsBatch) + count(m.repliesCreate), 0);
+  });
+
+  it('keeps suggestions and pinned comments the .docx carries, and closes the old threads', async () => {
+    target(DOC, 'Resume');
+    let replaced = false;
+    m.docsGet.mock.mockImplementation(async () =>
+      replaced
+        ? docState({
+            suggestions: [{ id: 's1', status: 'REJECTED' }, { id: 'new-s', live: true }],
+            // The old imported comment shares its anchor ID with the new copy.
+            comments: [{ id: 'c1', anchor: 'kix.cmt0', status: 'RESOLVED', live: true }, { id: 'new-c', anchor: 'kix.cmt0', live: true }],
+          })
+        : docState({ suggestions: [{ id: 's1', live: true }, { id: 'stale' }], comments: [{ id: 'c1', anchor: 'kix.cmt0', live: true }] })
+    );
+    m.filesUpdate.mock.mockImplementation(async () => {
+      replaced = true;
+      return { data: { id: 'f' } };
+    });
+    const result = JSON.parse(await replaceDoc(reviewedDocx()));
+    assert.deepStrictEqual(lastArg(m.docsBatch).requestBody.requests, [{ rejectSuggestion: { suggestionId: 's1' } }]);
+    assert.equal(count(m.repliesCreate), 1);
+    assert.equal(lastArg(m.repliesCreate).commentId, 'c1');
+    assert.deepStrictEqual(lastArg(m.repliesCreate).requestBody, { action: 'resolve' });
+    assert.match(result.note, /^Before: 1 pending suggestion\(s\), 1 open pinned comment\(s\)\. Now: 1 and 1, as copies/);
+  });
+
+  it('warns when the copies did not arrive', async () => {
+    target(DOC, 'Resume');
+    let replaced = false;
+    m.docsGet.mock.mockImplementation(async () => (replaced ? docState() : docState({ suggestions: [{ id: 's1', live: true }] })));
+    m.filesUpdate.mock.mockImplementation(async () => {
+      replaced = true;
+      return { data: { id: 'f' } };
+    });
+    const result = JSON.parse(await replaceDoc(reviewedDocx()));
+    assert.match(result.note, /^WARNING: some were lost\. Before: 1 pending suggestion\(s\).*Now: 0 and 0.*version history/);
+  });
+
+  it('refuses to replace a Doc that would lose tabs, suggestions or pinned comments', async () => {
+    target(DOC, 'Resume');
+    m.docsGet.mock.mockImplementation(async () => docState({ tabs: 2 }));
+    await assert.rejects(replaceDoc(reviewedDocx()), /would discard its 2 tabs.*Nothing was changed/);
+
+    m.docsGet.mock.mockImplementation(async () => docState({ suggestions: [{ id: 's1', live: true }, { id: 's2', live: true }] }));
+    await assert.rejects(replaceDoc(reviewedDocx({ changes: 0 })), /2 pending suggestion\(s\) \(the \.docx carries 0 tracked change/);
+    await assert.rejects(replaceDoc(reviewedDocx({ changes: 1 })), /2 pending suggestion\(s\) \(the \.docx carries 1 tracked change/);
+    await assert.rejects(replaceDoc('not a zip'), /Cannot read .*r\.docx as a \.docx: it is not a Word file\. Nothing was changed/);
+
+    m.docsGet.mock.mockImplementation(async () =>
+      docState({ comments: [{ id: 'c1', anchor: 'kix.1', live: true }, { id: 'c2', anchor: 'kix.2', live: true }] })
+    );
+    await assert.rejects(replaceDoc(reviewedDocx({ threads: 1 })), /2 open pinned comment\(s\) \(the \.docx carries 1\)/);
+
+    m.docsGet.mock.mockImplementation(async () => { throw new Error('quota'); });
+    await assert.rejects(replaceDoc(reviewedDocx()), /quota/);
+    assert.equal(count(m.filesUpdate) + count(m.docsBatch) + count(m.repliesCreate), 0);
+  });
+
   it('refuses Google files, different types and missing or non-file paths', async () => {
     target(DOC, 'Plan');
-    await assert.rejects(call('replaceFileContent', { fileId: 'f', localFilePath: local('a.docx') }), /is a Google file/);
+    await assert.rejects(call('replaceFileContent', { fileId: 'f', localFilePath: local('a.pdf') }), /only be replaced from a \.docx/);
+    target('application/vnd.google-apps.spreadsheet', 'Budget');
+    await assert.rejects(call('replaceFileContent', { fileId: 'f', localFilePath: local('a.xlsx') }), /is a Google file/);
     target('application/pdf', 'a.pdf');
     await assert.rejects(call('replaceFileContent', { fileId: 'f', localFilePath: local('b.docx') }), /File types differ/);
     target(DOCX, 'odd.pdf');

@@ -1,12 +1,13 @@
 // src/googleDriveApiHelpers.ts
-import { createReadStream, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { inflateRawSync } from 'node:zlib';
 import { UserError } from 'fastmcp';
 import { docs_v1, drive_v3 } from 'googleapis';
+import { executeBatchUpdate, getAllTabs, SUGGESTIONS_VIEW_MODE } from './googleDocsApiHelpers.js';
 import { assertDestinationNotSymlink, assertDownloadDirectory, resolveSafeDownloadPath } from './googleGmailApiHelpers.js';
-import { fetchPendingSuggestions } from './suggestions.js';
+import { buildSuggestionRequests, fetchPendingSuggestions } from './suggestions.js';
 
 /**
  * Returns a single-quoted Drive `q` literal with `\` then `'` escaped.
@@ -203,28 +204,164 @@ function isSameFileType(target: drive_v3.Schema$File, localFilePath: string): bo
   return !typeIsDecisive && localExt !== '' && extname(target.name || '').toLowerCase() === localExt;
 }
 
-/** Replaces a file's content in place; ID, link, name, folder and sharing stay. */
+const GOOGLE_DOC_MIME_TYPE = 'application/vnd.google-apps.document';
+
+interface DocReviewState {
+  tabCount: number;
+  /** Pending suggestions that still have text in the Doc. */
+  suggestionIds: string[];
+  /** Open comments that are still pinned to text in the Doc. */
+  pinnedCommentIds: string[];
+}
+
+/**
+ * Counts what a .docx import cannot take for granted: tabs, pending suggestions and pinned
+ * comments. Threads whose text is gone stay listed as open, so only IDs found in the content count.
+ */
+async function readDocReviewState(docs: docs_v1.Docs, documentId: string): Promise<DocReviewState> {
+  const { data: doc } = await docs.documents.get({
+    documentId,
+    includeTabsContent: true,
+    suggestionsViewMode: SUGGESTIONS_VIEW_MODE,
+    commentsViewMode: 'COMMENTS_VIEW_MODE_INCLUDED',
+  });
+  const content = JSON.stringify(doc.tabs ?? []);
+  const inContent = (id?: string | null): id is string => !!id && content.includes(JSON.stringify(id));
+  return {
+    tabCount: getAllTabs(doc).length,
+    suggestionIds: (doc.suggestions ?? [])
+      .filter((thread) => thread.status === 'OPEN' && inContent(thread.suggestionId))
+      .map((thread) => thread.suggestionId!),
+    pinnedCommentIds: (doc.comments ?? [])
+      .filter((thread) => thread.status === 'OPEN' && !!thread.commentId && inContent(thread.anchorId))
+      .map((thread) => thread.commentId!),
+  };
+}
+
+const TRACKED_CHANGE = /<w:(?:ins|del|moveFrom|moveTo|cellIns|cellDel|numberingChange|[a-zA-Z]+PrChange)[ >/]/g;
+
+/** Tracked changes and comment threads in a .docx. Drive imports them as suggestions and pinned comments. */
+function countDocxReviewMarks(zip: Buffer): { trackedChanges: number; commentThreads: number } {
+  assertUnzippedSize(zip);
+  let trackedChanges = 0;
+  let comments = 0;
+  let replies = 0;
+  for (const { name, packed, isDeflated } of zipEntries(zip)) {
+    if (!/^word\/[^/]+\.xml$/.test(name)) continue;
+    const xml = (isDeflated ? inflateRawSync(packed) : packed).toString('utf8');
+    if (name === 'word/comments.xml') comments += xml.match(/<w:comment[ >]/g)?.length ?? 0;
+    else if (name === 'word/commentsExtended.xml') replies += xml.match(/w15:paraIdParent=/g)?.length ?? 0;
+    else trackedChanges += xml.match(TRACKED_CHANGE)?.length ?? 0;
+  }
+  return { trackedChanges, commentThreads: Math.max(comments - replies, 0) };
+}
+
+/** Throws when replacing the Doc from this .docx would lose tabs, suggestions or pinned comments. */
+function assertDocSurvivesReplace(name: string, before: DocReviewState, localFilePath: string): void {
+  const losses: string[] = [];
+  if (before.tabCount > 1) {
+    losses.push(`its ${before.tabCount} tabs (Drive merges them into one, and no .docx can keep them apart)`);
+  }
+  const suggestions = before.suggestionIds.length;
+  const comments = before.pinnedCommentIds.length;
+  if (suggestions || comments) {
+    let carried: { trackedChanges: number; commentThreads: number };
+    try {
+      carried = countDocxReviewMarks(readFileSync(localFilePath));
+    } catch (error: any) {
+      throw new UserError(`Cannot read ${localFilePath} as a .docx: ${error.message || 'unknown error'} Nothing was changed.`);
+    }
+    if (carried.trackedChanges < suggestions) {
+      losses.push(`${suggestions} pending suggestion(s) (the .docx carries ${carried.trackedChanges} tracked change(s))`);
+    }
+    if (carried.commentThreads < comments) {
+      losses.push(`${comments} open pinned comment(s) (the .docx carries ${carried.commentThreads})`);
+    }
+  }
+  if (losses.length) {
+    throw new UserError(
+      `Replacing the content of "${name}" would discard ${losses.join('; ')}. Nothing was changed. ` +
+        'Suggestions and comments are kept when the .docx carries them: download the Doc as .docx now and edit that file.'
+    );
+  }
+}
+
+/**
+ * After a Doc was replaced from a .docx that carried its suggestions and comments. Drive imports
+ * them as new threads and leaves the old ones open with no text, and an old imported comment can
+ * pin itself to new text because imported anchor IDs repeat (kix.cmt0, kix.cmt1). So the old
+ * threads are closed here, and the copies are counted.
+ */
+async function settleDocReview(
+  drive: drive_v3.Drive,
+  docs: docs_v1.Docs,
+  documentId: string,
+  before: DocReviewState
+): Promise<string> {
+  const notes: string[] = [];
+  try {
+    await executeBatchUpdate(docs, documentId, buildSuggestionRequests('reject', before.suggestionIds));
+  } catch (error: any) {
+    if (before.suggestionIds.length) notes.push(`Could not close the old suggestion threads: ${error.message || 'Unknown error'}`);
+  }
+  for (const commentId of before.pinnedCommentIds) {
+    try {
+      await drive.replies.create({ fileId: documentId, commentId, fields: 'id', requestBody: { action: 'resolve' } });
+    } catch (error: any) {
+      notes.push(`Could not resolve old comment ${commentId}: ${error.message || 'Unknown error'}`);
+    }
+  }
+  const after = await readDocReviewState(docs, documentId);
+  const suggestions = before.suggestionIds.length;
+  const comments = before.pinnedCommentIds.length;
+  const lost = after.suggestionIds.length < suggestions || after.pinnedCommentIds.length < comments;
+  notes.unshift(
+    `${lost ? 'WARNING: some were lost. ' : ''}Before: ${suggestions} pending suggestion(s), ${comments} open pinned comment(s). ` +
+      `Now: ${after.suggestionIds.length} and ${after.pinnedCommentIds.length}, as copies marked as imported, with authors kept by name only. ` +
+      'The old threads were rejected or resolved.' +
+      (lost ? ' Tell the user: the earlier content is in the Doc\'s version history.' : '')
+  );
+  return notes.join(' ');
+}
+
+/**
+ * Replaces a file's content in place; ID, link, name, folder and sharing stay.
+ * A Google Doc takes a .docx, which Drive converts; the old content stays in version history.
+ */
 export async function replaceFileContent(
   drive: drive_v3.Drive,
+  docs: docs_v1.Docs,
   fileId: string,
   localFilePath: string
-): Promise<drive_v3.Schema$File> {
+): Promise<drive_v3.Schema$File & { note?: string }> {
   if (!statSync(localFilePath, { throwIfNoEntry: false })?.isFile()) {
     throw new UserError(`File not found: ${localFilePath}`);
   }
   const { data: target } = await drive.files.get({ fileId, fields: 'id,name,mimeType', supportsAllDrives: true });
-  if (target.mimeType?.startsWith('application/vnd.google-apps.')) {
-    throw new UserError(`"${target.name}" is a Google file (${target.mimeType}), so its content cannot be replaced from a local file. Nothing was changed.`);
-  }
-  if (!isSameFileType(target, localFilePath)) {
+  let docBefore: DocReviewState | undefined;
+  if (target.mimeType === GOOGLE_DOC_MIME_TYPE) {
+    if (extname(localFilePath).toLowerCase() !== '.docx') {
+      throw new UserError(`"${target.name}" is a Google Doc, so its content can only be replaced from a .docx file. Nothing was changed.`);
+    }
+    docBefore = await readDocReviewState(docs, fileId);
+    assertDocSurvivesReplace(target.name || fileId, docBefore, localFilePath);
+  } else if (target.mimeType?.startsWith('application/vnd.google-apps.')) {
+    throw new UserError(`"${target.name}" is a Google file (${target.mimeType}), so its content cannot be replaced from a local file. Only a Google Doc can be, from a .docx. Nothing was changed.`);
+  } else if (!isSameFileType(target, localFilePath)) {
     throw new UserError(`File types differ: "${target.name}" is ${target.mimeType}, but the local file is ${extname(localFilePath) || 'missing an extension'}. Nothing was changed.`);
   }
   const response = await drive.files.update({
     fileId,
-    media: { mimeType: target.mimeType || 'application/octet-stream', body: createReadStream(localFilePath) },
+    media: {
+      mimeType: docBefore ? UPLOAD_MIME_TYPES['.docx'] : target.mimeType || 'application/octet-stream',
+      body: createReadStream(localFilePath),
+    },
     fields: 'id,name,mimeType,size,webViewLink,modifiedTime',
     supportsAllDrives: true,
   });
+  if (docBefore && (docBefore.suggestionIds.length || docBefore.pinnedCommentIds.length)) {
+    return { ...response.data, note: await settleDocReview(drive, docs, fileId, docBefore) };
+  }
   return response.data;
 }
 
@@ -498,19 +635,29 @@ async function readPdfPages(bytes: Buffer): Promise<string[]> {
   }
 }
 
-/** A small .docx can unpack to gigabytes, so unpack every part here first, under a hard limit. */
-function assertUnzippedSize(zip: Buffer): void {
+/** The parts of a zip file, still packed, read from its central directory. */
+function* zipEntries(zip: Buffer): Generator<{ name: string; packed: Buffer; isDeflated: boolean }> {
   const end = zip.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1'));
   if (end < 0) throw new Error('it is not a Word file.');
   let entry = zip.readUInt32LE(end + 16);
-  let left = MAX_UNZIPPED_BYTES;
   for (let count = zip.readUInt16LE(end + 10); count > 0; count--) {
+    const nameLength = zip.readUInt16LE(entry + 28);
     const local = zip.readUInt32LE(entry + 42);
     const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
-    const packed = zip.subarray(start, start + zip.readUInt32LE(entry + 20));
-    const isDeflated = zip.readUInt16LE(entry + 10) === 8;
+    yield {
+      name: zip.toString('utf8', entry + 46, entry + 46 + nameLength),
+      packed: zip.subarray(start, start + zip.readUInt32LE(entry + 20)),
+      isDeflated: zip.readUInt16LE(entry + 10) === 8,
+    };
+    entry += 46 + nameLength + zip.readUInt16LE(entry + 30) + zip.readUInt16LE(entry + 32);
+  }
+}
+
+/** A small .docx can unpack to gigabytes, so unpack every part here first, under a hard limit. */
+function assertUnzippedSize(zip: Buffer): void {
+  let left = MAX_UNZIPPED_BYTES;
+  for (const { packed, isDeflated } of zipEntries(zip)) {
     left -= isDeflated ? inflateRawSync(packed, { maxOutputLength: Math.max(left, 1) }).length : packed.length;
-    entry += 46 + zip.readUInt16LE(entry + 28) + zip.readUInt16LE(entry + 30) + zip.readUInt16LE(entry + 32);
   }
 }
 

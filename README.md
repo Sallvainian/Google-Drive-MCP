@@ -72,7 +72,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **File Operations:** Move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
 - **PDF Export:** Save a Google Doc as a PDF in Drive with `exportDocToPdf`. It updates a PDF of the same name in the folder in place, so its link keeps working, and warns if the Doc has pending suggestions
 - **Upload and Convert:** Upload local files with `uploadFile`. Set `convertToGoogleFormat` to turn `.docx` into a Doc, `.xlsx` or `.csv` into a Sheet, or `.pptx` into Slides
-- **Replace File Content:** Swap in a new version of a PDF, Office or other uploaded file with `replaceFileContent`, keeping its link, folder and sharing
+- **Replace File Content:** Swap in a new version of a PDF, Office or other uploaded file with `replaceFileContent`, keeping its link, folder and sharing. A Google Doc can be replaced from a `.docx`, for formatting the Docs API cannot set (tab stops); pending suggestions and pinned comments that the `.docx` carries come back as copies
 - **Plain-text Files:** Create, read and edit `.md` and other text files in place with `createMarkdownFile`, `readMarkdownFile` and `updateMarkdownFile`
 - **Read PDF and Word Files:** Read the text of a PDF or `.docx` file, up to 20 MB, with `readPdfOrDocx`. Nothing is saved to your computer. Scanned pages have no text to read
 - **Older Versions:** List a file's older versions with `listFileVersions` and save one to your computer with `downloadFileVersion`. Drive may remove older versions of uploaded files after about 30 days

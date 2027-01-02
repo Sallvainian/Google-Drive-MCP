@@ -4024,16 +4024,17 @@ try {
 
 server.addTool({
 name: 'replaceFileContent',
-description: 'Replaces a Drive file\'s content from a local file of the same type, keeping its ID, link, name, folder and sharing. Not for Google Docs, Sheets or Slides.',
+description: 'Replaces a Drive file\'s content from a local file of the same type, keeping its ID, link, name, folder and sharing. A Google Doc takes a .docx, which can carry formatting the Docs tools cannot set, such as tab stops. Download the Doc as .docx and edit that file, so its pending suggestions and pinned comments come back as copies. Old content stays in version history. Not for Sheets, Slides or Docs with several tabs.',
 parameters: z.object({
   fileId: z.string(),
   localFilePath: z.string().describe('Absolute path.'),
 }),
 execute: async (args, { log }) => {
   const drive = await getDriveClient();
+  const docs = await getDocsClient();
   log.info(`Replacing content of ${args.fileId}`);
   try {
-    return JSON.stringify(await DriveHelpers.replaceFileContent(drive, args.fileId, args.localFilePath), null, 2);
+    return JSON.stringify(await DriveHelpers.replaceFileContent(drive, docs, args.fileId, args.localFilePath), null, 2);
   } catch (error: any) {
     log.error(`Error replacing file content: ${error.message || error}`);
     if (error instanceof UserError) throw error;
